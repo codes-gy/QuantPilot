@@ -179,6 +179,7 @@ async def _run_asset_class(asset_class: AssetClass, risk_guard: RiskGuard) -> No
 async def run() -> None:
     configure_logging()
     settings = get_settings()
+    settings.assert_safe_to_start()  # 주문 신호를 내는 프로세스라 API와 똑같이 기동 전에 검사한다
     risk_guard = RiskGuard(
         kill_switch=RedisKillSwitchRepository(),
         notifier=get_notification_service(),
