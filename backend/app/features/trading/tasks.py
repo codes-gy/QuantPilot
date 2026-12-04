@@ -166,6 +166,14 @@ async def _poll_pending_order_fills() -> int:
                     "failed to poll fill status for order %s, will retry next cycle", order.client_order_id
                 )
                 continue
+            except Exception:
+                # 체결 조회는 읽기 전용이라 다음 주기에 다시 해도 안전하다. 한 주문의 예상 못 한 오류
+                # (httpx 연결 끊김 등)가 같은 주기의 나머지 주문 확인까지 막지 않게 한다.
+                logger.exception(
+                    "unexpected error while polling order %s, will retry next cycle", order.client_order_id
+                )
+                await db.rollback()
+                continue
 
     return checked
 
