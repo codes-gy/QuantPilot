@@ -50,13 +50,13 @@ async def _load_active_strategies() -> list[Strategy]:
 
 async def _has_open_order(symbol: str) -> bool:
     async with AsyncSessionLocal() as db:
-        return await SqlAlchemyOrderRepository(db).has_open_order(symbol)
+        return await SqlAlchemyOrderRepository(db, get_settings().trading_mode.value).has_open_order(symbol)
 
 
 async def _current_position_qty_and_entry(symbol: str) -> tuple[float, float] | None:
     """(수량, 평균진입가) — 포지션이 없으면 None."""
     async with AsyncSessionLocal() as db:
-        position = await SqlAlchemyPositionRepository(db).get_by_symbol(symbol)
+        position = await SqlAlchemyPositionRepository(db, get_settings().trading_mode.value).get_by_symbol(symbol)
         if position is None or position.quantity <= 0:
             return None
         return position.quantity, position.avg_entry_price
@@ -187,7 +187,7 @@ async def run() -> None:
     risk_guard = RiskGuard(
         kill_switch=RedisKillSwitchRepository(),
         notifier=get_notification_service(),
-        daily_pnl=RedisDailyPnlRepository(),
+        daily_pnl=RedisDailyPnlRepository(settings.trading_mode.value),
         daily_loss_limit_krw=settings.daily_loss_limit_krw,
     )
     await asyncio.gather(

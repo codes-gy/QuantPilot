@@ -1,10 +1,15 @@
-"""OrderRepository / PositionRepository 포트의 SQLAlchemy 구현체."""
+"""OrderRepository / PositionRepository 포트의 SQLAlchemy 구현체.
+
+두 저장소 모두 생성 시 trading_mode(paper/live)를 필수로 받고, 그 모드의 행만 읽고 쓴다.
+같은 DB를 둔 채 TRADING_MODE를 바꿔도 다른 모드의 포지션·미체결 주문이 섞이지 않게 하기 위함이다.
+"""
 
 from datetime import datetime, timedelta
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import TradingMode
 from app.features.trading.models import Order, OrderStatus, Position
 from app.features.trading.ports import OrderRepository, PositionRepository
 
@@ -14,13 +19,22 @@ _NON_FINAL_STATUSES = (OrderStatus.PENDING, OrderStatus.ACCEPTED, OrderStatus.PA
 _STALE_PENDING_AFTER = timedelta(minutes=10)
 
 
+def _checked_mode(trading_mode: str) -> str:
+    # TradingMode(...)는 모르는 값이면 ValueError — 오타로 빈 결과를 읽는 일이 없도록 한다.
+    return TradingMode(trading_mode).value
+
+
 class SqlAlchemyOrderRepository(OrderRepository):
-    def __init__(self, db: AsyncSession) -> None:
+    def __init__(self, db: AsyncSession, trading_mode: str) -> None:
         self._db = db
+        self._mode = _checked_mode(trading_mode)
 
     async def list_recent(self, limit: int = 50) -> list[Order]:
         result = await self._db.execute(
-            select(Order).order_by(Order.created_at.desc()).limit(limit)
+            select(Order)
+            .where(Order.trading_mode == self._mode)
+            .order_by(Order.created_at.desc())
+            .limit(limit)
         )
         return list(result.scalars().all())
 
@@ -33,6 +47,7 @@ class SqlAlchemyOrderRepository(OrderRepository):
     async def list_pending(self) -> list[Order]:
         result = await self._db.execute(
             select(Order)
+            .where(Order.trading_mode == self._mode)
             .where(Order.status.in_([s.value for s in _NON_FINAL_STATUSES]))
             .where(Order.broker_order_id.is_not(None))  # 브로커에 아직 안 나간 주문은 폴링 대상 아님
             .order_by(Order.created_at.asc())
@@ -46,6 +61,7 @@ class SqlAlchemyOrderRepository(OrderRepository):
         stale_before = datetime.utcnow() - _STALE_PENDING_AFTER
         result = await self._db.execute(
             select(Order.id)
+            .where(Order.trading_mode == self._mode)
             .where(Order.symbol == symbol)
             .where(Order.status.in_([s.value for s in _NON_FINAL_STATUSES]))
             .where(
@@ -61,6 +77,7 @@ class SqlAlchemyOrderRepository(OrderRepository):
     async def open_buy_quantity(self, symbol: str) -> float:
         result = await self._db.execute(
             select(func.coalesce(func.sum(Order.quantity - Order.filled_quantity), 0.0))
+            .where(Order.trading_mode == self._mode)
             .where(Order.symbol == symbol)
             .where(Order.side == "buy")
             .where(Order.status.in_([s.value for s in _NON_FINAL_STATUSES]))
@@ -80,14 +97,23 @@ class SqlAlchemyOrderRepository(OrderRepository):
 
 
 class SqlAlchemyPositionRepository(PositionRepository):
-    def __init__(self, db: AsyncSession) -> None:
+    def __init__(self, db: AsyncSession, trading_mode: str) -> None:
         self._db = db
+        self._mode = _checked_mode(trading_mode)
 
     async def get_by_symbol(self, symbol: str) -> Position | None:
-        result = await self._db.execute(select(Position).where(Position.symbol == symbol))
+        result = await self._db.execute(
+            select(Position).where(Position.trading_mode == self._mode).where(Position.symbol == symbol)
+        )
         return result.scalar_one_or_none()
 
     async def upsert(self, position: Position) -> Position:
+        if position.trading_mode is None:
+            position.trading_mode = self._mode
+        elif position.trading_mode != self._mode:
+            raise ValueError(
+                f"refusing to write {position.trading_mode} position through {self._mode} repository"
+            )
         existing = await self.get_by_symbol(position.symbol)
         if existing is None:
             self._db.add(position)
@@ -98,6 +124,9 @@ class SqlAlchemyPositionRepository(PositionRepository):
     async def list_all(self) -> list[Position]:
         # 잔고 0인 포지션(전량 매도 후 남은 레코드)은 대시보드에서 의미가 없으므로 제외한다.
         result = await self._db.execute(
-            select(Position).where(Position.quantity != 0).order_by(Position.symbol.asc())
+            select(Position)
+            .where(Position.trading_mode == self._mode)
+            .where(Position.quantity != 0)
+            .order_by(Position.symbol.asc())
         )
         return list(result.scalars().all())

@@ -190,6 +190,7 @@ class OrderExecutionFacade:
         apply_broker_fill_update()의 폴링 결과 처리가 이 메서드를 공유한다.
         """
         realized_pnl = await self._apply_fill_to_position(
+            trading_mode=order.trading_mode,
             asset_class=order.asset_class,
             symbol=order.symbol,
             side=order.side,
@@ -200,7 +201,14 @@ class OrderExecutionFacade:
             await self._risk_guard.record_fill_pnl(realized_pnl)
 
     async def _apply_fill_to_position(
-        self, *, asset_class: str, symbol: str, side: str, filled_quantity: float, fill_price: float
+        self,
+        *,
+        trading_mode: str,
+        asset_class: str,
+        symbol: str,
+        side: str,
+        filled_quantity: float,
+        fill_price: float,
     ) -> float:
         """포지션을 갱신하고, 매도 체결이면 실현손익(원)을 반환한다 (매수는 0.0)."""
         signed_qty = filled_quantity if side == "buy" else -filled_quantity
@@ -212,6 +220,7 @@ class OrderExecutionFacade:
                 logger.warning("sell fill with no existing position: %s", symbol)
                 return 0.0
             position = Position(
+                trading_mode=trading_mode,
                 asset_class=asset_class,
                 symbol=symbol,
                 quantity=signed_qty,

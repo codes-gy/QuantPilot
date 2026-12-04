@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.deps import get_current_user
 from app.db.session import get_db
 from app.features.trading.repository import SqlAlchemyOrderRepository, SqlAlchemyPositionRepository
@@ -12,7 +13,9 @@ positions_router = APIRouter(prefix="/positions", tags=["positions"], dependenci
 
 
 def get_trading_service(db: AsyncSession = Depends(get_db)) -> TradingService:
-    return TradingService(SqlAlchemyOrderRepository(db), SqlAlchemyPositionRepository(db))
+    # 대시보드는 지금 TRADING_MODE의 주문/포지션만 보여준다 (모의와 실전을 섞어 보여주지 않는다).
+    mode = get_settings().trading_mode.value
+    return TradingService(SqlAlchemyOrderRepository(db, mode), SqlAlchemyPositionRepository(db, mode))
 
 
 @router.get("", response_model=list[OrderOut])

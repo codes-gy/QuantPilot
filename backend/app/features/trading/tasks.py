@@ -51,12 +51,12 @@ async def _submit_order(
             else None
         )
         facade = OrderExecutionFacade(
-            orders=SqlAlchemyOrderRepository(db),
-            positions=SqlAlchemyPositionRepository(db),
+            orders=SqlAlchemyOrderRepository(db, settings.trading_mode.value),
+            positions=SqlAlchemyPositionRepository(db, settings.trading_mode.value),
             risk_guard=RiskGuard(
                 kill_switch=RedisKillSwitchRepository(),
                 notifier=get_notification_service(),
-                daily_pnl=RedisDailyPnlRepository(),
+                daily_pnl=RedisDailyPnlRepository(settings.trading_mode.value),
                 daily_loss_limit_krw=settings.daily_loss_limit_krw,
                 audit_log=SqlAlchemyKillSwitchAuditLogRepository(db),
             ),
@@ -132,7 +132,7 @@ async def _poll_pending_order_fills() -> int:
     settings = get_settings()
     checked = 0
     async with AsyncSessionLocal() as db:
-        orders_repo = SqlAlchemyOrderRepository(db)
+        orders_repo = SqlAlchemyOrderRepository(db, settings.trading_mode.value)
         facades: dict[str, OrderExecutionFacade] = {}
 
         def facade_for(asset_class: str) -> OrderExecutionFacade:
@@ -140,11 +140,11 @@ async def _poll_pending_order_fills() -> int:
             if asset_class not in facades:
                 facades[asset_class] = OrderExecutionFacade(
                     orders=orders_repo,
-                    positions=SqlAlchemyPositionRepository(db),
+                    positions=SqlAlchemyPositionRepository(db, settings.trading_mode.value),
                     risk_guard=RiskGuard(
                         kill_switch=RedisKillSwitchRepository(),
                         notifier=get_notification_service(),
-                        daily_pnl=RedisDailyPnlRepository(),
+                        daily_pnl=RedisDailyPnlRepository(settings.trading_mode.value),
                         daily_loss_limit_krw=settings.daily_loss_limit_krw,
                         audit_log=SqlAlchemyKillSwitchAuditLogRepository(db),
                     ),
