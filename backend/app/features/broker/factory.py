@@ -11,7 +11,9 @@ from app.features.broker.kis.auth import KISAuth, KISCredentials
 from app.features.broker.kis.client import KISBrokerAdapter
 from app.features.broker.kis.ws_client import KISMarketDataAdapter
 from app.features.broker.upbit.client import UpbitBrokerAdapter
+from app.features.broker.upbit.paper import UpbitPaperBrokerAdapter
 from app.features.broker.upbit.ws_client import UpbitMarketDataAdapter
+from app.features.market_data.factory import get_price_cache
 
 
 def get_broker_adapter(asset_class: AssetClass) -> BrokerAdapter:
@@ -21,7 +23,11 @@ def get_broker_adapter(asset_class: AssetClass) -> BrokerAdapter:
     if asset_class is AssetClass.KR_STOCK:
         return KISBrokerAdapter(live=is_live)
     if asset_class is AssetClass.CRYPTO:
-        return UpbitBrokerAdapter(live=is_live)
+        if is_live:
+            return UpbitBrokerAdapter(live=True)
+        # Upbit에는 모의투자 서버가 없다 — paper 모드는 시세 캐시로 체결을 흉내 내는 어댑터를 쓴다.
+        # (실제 어댑터는 현재가 조회용으로만 넘기고, 주문은 live=False라 호출돼도 막힌다.)
+        return UpbitPaperBrokerAdapter(price_cache=get_price_cache(), quotes=UpbitBrokerAdapter(live=False))
     raise ValueError(f"unsupported asset class: {asset_class}")
 
 

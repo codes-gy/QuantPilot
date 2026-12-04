@@ -2,8 +2,8 @@
 
 Upbit은 KIS와 달리 OAuth 토큰 발급 절차가 없고, 매 요청마다 API Key/Secret으로
 JWT를 서명해 Authorization 헤더에 싣는다. 모의투자 서버가 없으므로 TRADING_MODE=paper일
-때는 이 어댑터를 아예 호출하지 않고 상위 레이어(risk.guard)에서 시뮬레이션 체결로
-대체하는 것을 권장 — __init__에서 live=False면 명시적으로 막아 실수 주문을 방지한다.
+때는 broker.factory가 이 어댑터 대신 시뮬레이션 체결 어댑터(upbit/paper.py)를 돌려준다.
+그래도 live=False로 주문 API가 불리면 _require_live가 명시적으로 막아 실수 주문을 방지한다.
 
 심볼은 Upbit 마켓 코드 그대로 쓴다 (예: "KRW-BTC"). 원화 마켓만 지원한다 — 일일 손실
 한도가 원화 기준이라 BTC/USDT 마켓 손익은 그대로 합산할 수 없기 때문이다.
@@ -66,8 +66,8 @@ class UpbitBrokerAdapter(BrokerAdapter):
     def _require_live(self) -> None:
         if not self._live:
             raise NotImplementedError(
-                "Upbit은 모의투자 서버가 없습니다. paper 모드에서는 risk.guard의 "
-                "시뮬레이션 체결 경로를 사용하세요."
+                "Upbit은 모의투자 서버가 없습니다. paper 모드에서는 broker.factory가 주는 "
+                "시뮬레이션 어댑터(upbit/paper.py)를 사용하세요."
             )
         if not self._access_key or not self._secret_key:
             raise BrokerAPIError("UPBIT_ACCESS_KEY / UPBIT_SECRET_KEY가 비어 있습니다.")
