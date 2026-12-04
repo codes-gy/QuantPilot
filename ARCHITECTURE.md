@@ -64,19 +64,21 @@ flowchart LR
 
 1. **시세 수집**: `ingestor`가 KIS/Upbit WebSocket을 구독해 틱을 수신 → `market_data/cache.py`를 통해 Redis에 `price:{asset_class}:{symbol}` 키로 캐싱하고 동일 채널에 publish
 2. **전략 평가**: `strategy-runner`가 Redis pub/sub을 구독 → 틱이 들어올 때마다 해당 심볼을 감시하는 활성 전략만 `strategy/engine.py`로 평가 (이동평균 교차, 가격 임계값 등 규칙 기반)
-3. **리스크 체크**: 신호가 발생하면 주문 제출 전 반드시 `risk/guard.py`의 `RiskGuard`를 통과 — kill switch 확인, 포지션 한도, 손절 조건 체크
+3. **리스크 체크**: 러너는 매 틱 손절 조건을 평가해 매도 신호를 내고, 신호 단계에서 포지션 한도를 사전 점검한다. 실제 주문 직전에는 워커의 `OrderExecutionFacade`가 `risk/guard.py`의 `RiskGuard`로 kill switch 확인, 포지션 한도(보유 수량 + 미체결 매수 + 이번 수량, 실행 시점의 활성 전략 설정 기준)와 매도 수량(보유 수량 이내)을 다시 확인한다
 4. **주문 실행**: 통과한 신호는 `trading/tasks.py`의 Celery task로 위임 → `broker/factory.py`가 `TRADING_MODE`(paper/live)에 따라 KIS 또는 Upbit 어댑터를 선택해 실제 주문 API 호출 → 결과를 `orders` 테이블에 기록
 5. **클라이언트 갱신**: FastAPI가 `/ws/live`로 시세/주문 상태 변경을 Flutter 앱에 릴레이 (KIS/Upbit WebSocket과는 별개의, 백엔드가 팬아웃하는 채널)
 6. **이력 저장**: 체결 이력과 시세 캔들은 PostgreSQL에 저장 — 추후 백테스트/분석에 재사용 (대용량화 시 TimescaleDB 확장 도입 권장)
 
 ## 5. 안전장치 설계
 
-- **모의/실전 분리**: `TRADING_MODE` 환경변수(paper/live)가 유일한 스위치이며 `broker/factory.py` 한 곳에서만 분기한다. KIS는 모의투자 전용 서버·자격증명이 별도로 존재하고, Upbit은 모의투자 서버가 없어 `paper` 모드에서는 실제 API를 호출하지 않고 리스크 가드의 시뮬레이션 체결 경로를 사용하도록 강제한다 (`broker/upbit/client.py`의 `_require_live`).
+- **Live 모드 기동 검사**: `TRADING_MODE=live`인데 `SECRET_KEY`가 기본값이거나 `KIS_LIVE_*`가 비어 있으면 `Settings.assert_safe_to_start()`가 기동을 거부한다. api(`app/main.py`)뿐 아니라 celery-worker·celery-beat(`app/celery_app.py`), strategy-runner, ingestor도 시작할 때 같은 검사를 거친다.
+
+- **모의/실전 분리**: `TRADING_MODE` 환경변수(paper/live)가 유일한 스위치이며 브로커 선택은 `broker/factory.py` 한 곳에서만 분기한다. 데이터도 모드별로 나뉜다: `positions`는 `(trading_mode, symbol)` 단위로 유일하고, `SqlAlchemyOrderRepository`/`SqlAlchemyPositionRepository`는 생성 시 모드를 필수로 받아 그 모드의 행만 읽고 쓴다 (미체결 주문 확인, 체결 폴링 대상, 대시보드 조회 포함). 일일 실현손익 Redis 키도 `daily_pnl:{mode}:{KST 날짜}`로 나뉜다. KIS는 모의투자 전용 서버·자격증명이 별도로 존재하고, Upbit은 모의투자 서버가 없어 `paper` 모드에서는 실제 API를 호출하지 않고 리스크 가드의 시뮬레이션 체결 경로를 사용하도록 강제한다 (`broker/upbit/client.py`의 `_require_live`).
 - **비상 정지(kill switch)**: Redis의 `kill_switch:global` 키 하나로 전체 신규 주문을 즉시 차단. 앱 대시보드에 상시 노출되는 버튼 → `POST /risk/kill-switch/engage` → 이후 모든 주문 경로(`RiskGuard.assert_can_trade`)가 이 값을 먼저 확인한다.
-- **손절/포지션 한도**: 전략별 `stop_loss_pct`, `max_position_size`를 `RiskGuard.check_stop_loss` / `check_position_size`에서 체크, 초과 시 `RiskLimitExceededError`로 주문을 거부하고 감사 로그를 남긴다.
+- **손절/포지션 한도**: 손절(`stop_loss_pct`)은 러너가 `RiskGuard.check_stop_loss`로 매 틱 평가해 매도 신호를 만든다. 포지션 한도(`max_position_size`)는 주문 직전 `OrderExecutionFacade`가 `RiskGuard.check_position_size`로 다시 확인한다 — 전략이 없거나 활성 상태가 아니어서 한도를 모르면 매수를 거부하고, 보유 수량보다 많은 매도도 거부한다. 거부되면 `RiskLimitExceededError`가 나고 브로커는 호출되지 않는다.
 - **일일 손실 한도**: 전략별 손절과는 별개로, 계좌 전체 기준 상위 서킷브레이커. 매도 체결마다 실현손익을 `DailyPnlRepository`(Redis, KST 날짜 기준 자동 리셋)에 누적하고, `DAILY_LOSS_LIMIT_KRW`를 넘으면 `RiskGuard`가 kill switch를 자동 발동한다 — 그 뒤로는 기존 kill switch 경로가 모든 신규 주문을 그대로 차단한다.
 - **Kill switch 감사 로그**: kill switch on/off 상태 자체는 Redis(`KillSwitchRepository`)에 있지만, "언제 왜 발동됐는지"는 별도로 Postgres(`KillSwitchAuditLogRepository`)에 영구 기록한다 — 알림을 놓쳐도 나중에 이력을 되짚어볼 수 있다.
-- **멱등성**: 모든 주문은 `client_order_id`를 미리 발급해 Celery task 재시도 시 중복 주문을 방지한다 (`OrderRequest.client_order_id`, `Order.client_order_id` unique 제약).
+- **멱등성과 결과 불명 주문**: 모든 주문은 `client_order_id`를 미리 발급하고(`Order.client_order_id` unique 제약), 같은 키로 다시 들어온 주문은 상태와 무관하게 브로커로 다시 보내지 않는다. KIS order-cash에는 이 키를 실어 보낼 필드가 없어 브로커 쪽 멱등성은 없다 — 그래서 주문 task는 자동 재시도하지 않는다. 브로커 응답을 못 받아 접수 여부를 모르는 주문(타임아웃, 해석 불가 응답)은 `unknown` 상태로 남고, 브로커 주문번호 없는 `pending`과 함께 사람이 정리할 때까지 같은 종목 신규 주문을 막는다 (`docs/runbook.md` 4절).
 - **자격증명 분리**: `.env`에서 paper/live 앱키·시크릿을 완전히 분리된 변수로 관리해, live 자격증명이 실수로 paper 경로에 쓰이는 것을 원천 차단한다.
 
 ## 6. 헥사고날 아키텍처 (포트 & 어댑터)
