@@ -16,6 +16,7 @@ OrderResult를 만든다. 결과는 실제 주문과 같은 경로(OrderExecutio
 """
 
 import uuid
+from datetime import datetime
 
 from app.core.exceptions import BrokerAPIError, RiskLimitExceededError
 from app.core.logging import get_logger
@@ -82,7 +83,7 @@ class UpbitPaperBrokerAdapter(BrokerAdapter):
     async def get_balance(self) -> Balance:
         raise NotImplementedError("paper 모드 코인 잔고는 앱의 positions 테이블이 기준입니다.")
 
-    async def get_order_fill_status(self, broker_order_id: str) -> OrderResult:
+    async def get_order_fill_status(self, broker_order_id: str, ordered_at: datetime | None = None) -> OrderResult:
         # place_order가 항상 최종 상태(filled)를 돌려주므로 폴링 대상이 되지 않는다.
         raise BrokerAPIError(f"paper 주문은 체결 조회 대상이 아닙니다: {broker_order_id}")
 

@@ -210,7 +210,7 @@ class OrderExecutionFacade:
         trading/tasks.py의 poll_pending_order_fills가 미체결 주문마다 호출한다.
         변화가 없으면(아직 그대로 미체결) order를 그대로 반환한다.
         """
-        result = await self._broker.get_order_fill_status(order.broker_order_id)
+        result = await self._broker.get_order_fill_status(order.broker_order_id, ordered_at=order.created_at)
         if result.filled_quantity == order.filled_quantity and OrderStatus(result.status) == order.status:
             return order
 

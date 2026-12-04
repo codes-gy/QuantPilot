@@ -17,6 +17,13 @@ _NON_FINAL_STATUSES = (
     OrderStatus.PARTIALLY_FILLED,
     OrderStatus.UNKNOWN,
 )
+# 체결 확인 폴링 대상. UNKNOWN은 브로커에서도 상태를 확인하지 못한 주문이라 사람이 정리할
+# 때까지 같은 종목을 계속 막되(has_open_order), 매 주기 다시 조회하지는 않는다.
+_POLLED_STATUSES = (
+    OrderStatus.PENDING,
+    OrderStatus.ACCEPTED,
+    OrderStatus.PARTIALLY_FILLED,
+)
 
 
 def _checked_mode(trading_mode: str) -> str:
@@ -48,7 +55,7 @@ class SqlAlchemyOrderRepository(OrderRepository):
         result = await self._db.execute(
             select(Order)
             .where(Order.trading_mode == self._mode)
-            .where(Order.status.in_([s.value for s in _NON_FINAL_STATUSES]))
+            .where(Order.status.in_([s.value for s in _POLLED_STATUSES]))
             .where(Order.broker_order_id.is_not(None))  # 브로커에 아직 안 나간 주문은 폴링 대상 아님
             .order_by(Order.created_at.asc())
         )

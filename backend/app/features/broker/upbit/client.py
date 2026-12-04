@@ -23,6 +23,7 @@ Upbit 주문 유형과 우리 OrderRequest의 대응:
 import hashlib
 import math
 import uuid
+from datetime import datetime
 from decimal import Decimal
 from urllib.parse import unquote, urlencode
 
@@ -206,7 +207,7 @@ class UpbitBrokerAdapter(BrokerAdapter):
                 positions[f"KRW-{currency}"] = balance
         return Balance(cash=cash, positions=positions)
 
-    async def get_order_fill_status(self, broker_order_id: str) -> OrderResult:
+    async def get_order_fill_status(self, broker_order_id: str, ordered_at: datetime | None = None) -> OrderResult:
         self._require_live()
         params = {"uuid": broker_order_id}
         response = await self._http.get("/v1/order", params=params, headers=self._auth_headers(params))

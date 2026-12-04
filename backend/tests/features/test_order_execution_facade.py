@@ -114,7 +114,7 @@ class FakeBroker(BrokerAdapter):
     async def get_balance(self) -> Balance:
         raise NotImplementedError
 
-    async def get_order_fill_status(self, broker_order_id: str) -> OrderResult:
+    async def get_order_fill_status(self, broker_order_id: str, ordered_at=None) -> OrderResult:
         self.fill_status_calls.append(broker_order_id)
         if not self._fill_status_results:
             raise AssertionError("get_order_fill_status called more times than fill_status_results provided")

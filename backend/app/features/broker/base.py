@@ -8,6 +8,7 @@ strategy/trading/risk 레이어는 이 인터페이스에만 의존한다. 새 �
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
@@ -38,7 +39,8 @@ class OrderRequest:
 @dataclass(frozen=True)
 class OrderResult:
     broker_order_id: str
-    status: Literal["accepted", "rejected", "filled", "partially_filled", "cancelled"]
+    # unknown: 브로커에서 주문을 찾지 못해 상태를 추측할 수 없음 (사람이 확인해야 함)
+    status: Literal["accepted", "rejected", "filled", "partially_filled", "cancelled", "unknown"]
     filled_quantity: float = 0.0
     avg_fill_price: float | None = None
     raw: dict | None = None
@@ -81,8 +83,9 @@ class BrokerAdapter(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def get_order_fill_status(self, broker_order_id: str) -> OrderResult:
-        """주문 접수 이후의 체결 여부를 조회한다. place_order는 접수 확인만 반환하고
+    async def get_order_fill_status(self, broker_order_id: str, ordered_at: datetime | None = None) -> OrderResult:
+        """주문 접수 이후의 체결 여부를 조회한다. ordered_at은 주문 기록 시각(UTC naive)으로,
+        날짜별로 조회해야 하는 브로커(KIS)가 쓴다. place_order는 접수 확인만 반환하고
         체결 여부를 포함하지 않는 브로커(KIS 등)가 있어서, trading/tasks.py의 주기 작업
         (poll_pending_order_fills)이 이 메서드로 미체결 주문을 폴링한다.
         """
