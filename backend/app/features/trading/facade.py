@@ -21,6 +21,30 @@ from app.features.trading.ports import OrderRepository, PositionRepository
 logger = get_logger(__name__)
 
 
+def _incremental_fill_price(
+    *, previously_filled: float, previous_avg_price: float | None, filled_quantity: float, avg_fill_price: float
+) -> float:
+    """브로커가 주는 누적 평균 체결가에서 이번 신규 체결분의 단가를 구한다.
+
+    누적 평균을 그대로 쓰면 부분체결이 여러 번 나뉜 주문의 평단가·실현손익이 틀어진다.
+    이전 평균을 모르거나 계산 결과가 말이 안 되면(0 이하) 누적 평균을 쓰고 기록을 남긴다.
+    """
+    if previously_filled <= 0:
+        return avg_fill_price
+    if previous_avg_price is None:
+        logger.warning("previous average fill price unknown; settling new fill at cumulative average")
+        return avg_fill_price
+    newly_filled = filled_quantity - previously_filled
+    price = (avg_fill_price * filled_quantity - previous_avg_price * previously_filled) / newly_filled
+    if price <= 0:
+        logger.warning(
+            "inconsistent cumulative fill (%s @ %s -> %s @ %s); settling at cumulative average",
+            previously_filled, previous_avg_price, filled_quantity, avg_fill_price,
+        )
+        return avg_fill_price
+    return price
+
+
 class OrderExecutionFacade:
     def __init__(
         self,
@@ -202,6 +226,7 @@ class OrderExecutionFacade:
         같은 체결을 중복 반영하지 않는다.
         """
         previously_filled = order.filled_quantity
+        previous_avg_price = order.avg_fill_price
         newly_filled = filled_quantity - previously_filled
 
         # 폴링이 겹쳐 돌면(이전 실행이 10초를 넘김 등) 두 작업이 같은 이전 filled_quantity를 읽고
@@ -218,7 +243,13 @@ class OrderExecutionFacade:
             return order
 
         if newly_filled > 0 and avg_fill_price is not None:
-            await self._settle_fill(order, filled_quantity=newly_filled, fill_price=avg_fill_price)
+            fill_price = _incremental_fill_price(
+                previously_filled=previously_filled,
+                previous_avg_price=previous_avg_price,
+                filled_quantity=filled_quantity,
+                avg_fill_price=avg_fill_price,
+            )
+            await self._settle_fill(order, filled_quantity=newly_filled, fill_price=fill_price)
         if status in (OrderStatus.REJECTED, OrderStatus.CANCELLED):
             await self._notify(f"order_{status.value}", order, f"체결 {filled_quantity:g}")
         elif status is OrderStatus.UNKNOWN:

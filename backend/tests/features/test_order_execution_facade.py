@@ -662,3 +662,65 @@ async def test_notification_failure_does_not_break_order_processing(orders, posi
     )
     assert order.status == OrderStatus.FILLED
     assert (await positions.get_by_symbol("005930")).quantity == 1
+
+
+async def test_later_partial_fill_is_settled_at_its_own_price_not_the_cumulative_average(orders, positions, kill_switch):
+    """브로커는 누적 평균 체결가를 준다. 신규 체결분은 누적 평균이 아니라 그 구간의 실제 단가로 반영해야 한다.
+
+    4주 @70,000 체결 후 누적 10주 평균 71,200이면 신규 6주의 단가는 (712,000-280,000)/6 = 72,000원.
+    수정 전: 6주를 71,200원으로 반영해 평단가가 70,720원이 됐다 (실제 71,200원).
+    """
+    guard = RiskGuard(kill_switch=kill_switch)
+    facade = OrderExecutionFacade(
+        orders=orders, positions=positions, risk_guard=guard,
+        broker=FakeBroker(OrderResult(broker_order_id="b1", status="accepted")),
+    )
+    order = await facade.submit_order(
+        symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-avg"
+    )
+    poll = OrderExecutionFacade(
+        orders=orders, positions=positions, risk_guard=guard,
+        broker=FakeBroker(
+            OrderResult(broker_order_id="b1", status="accepted"),
+            fill_status_results=[
+                OrderResult(broker_order_id="b1", status="partially_filled", filled_quantity=4, avg_fill_price=70_000),
+                OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=71_200),
+            ],
+        ),
+    )
+    order = await poll.poll_and_apply_fill(order)
+    order = await poll.poll_and_apply_fill(order)
+
+    position = await positions.get_by_symbol("005930")
+    assert position.quantity == 10
+    assert position.avg_entry_price == pytest.approx(71_200)
+
+
+async def test_later_partial_sell_fill_records_pnl_at_its_own_price(orders, positions, kill_switch, daily_pnl):
+    """매도 부분체결도 같은 규칙: 4주 @71,000 후 누적 10주 평균 71,600 -> 신규 6주 @72,000.
+    실현손익 = 4*1,000 + 6*2,000 = 16,000원 (수정 전 13,600원)."""
+    await positions.upsert(
+        Position(trading_mode="paper", asset_class="kr_stock", symbol="005930", quantity=10, avg_entry_price=70_000)
+    )
+    guard = RiskGuard(kill_switch=kill_switch, daily_pnl=daily_pnl, daily_loss_limit_krw=1_000_000)
+    facade = OrderExecutionFacade(
+        orders=orders, positions=positions, risk_guard=guard,
+        broker=FakeBroker(OrderResult(broker_order_id="s1", status="accepted")),
+    )
+    order = await facade.submit_order(
+        symbol="005930", side="sell", asset_class="kr_stock", quantity=10, client_order_id="cid-sell-avg"
+    )
+    poll = OrderExecutionFacade(
+        orders=orders, positions=positions, risk_guard=guard,
+        broker=FakeBroker(
+            OrderResult(broker_order_id="s1", status="accepted"),
+            fill_status_results=[
+                OrderResult(broker_order_id="s1", status="partially_filled", filled_quantity=4, avg_fill_price=71_000),
+                OrderResult(broker_order_id="s1", status="filled", filled_quantity=10, avg_fill_price=71_600),
+            ],
+        ),
+    )
+    order = await poll.poll_and_apply_fill(order)
+    order = await poll.poll_and_apply_fill(order)
+
+    assert await daily_pnl.get_today_realized_pnl() == pytest.approx(16_000)
