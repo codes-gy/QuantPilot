@@ -100,6 +100,7 @@ class OrderExecutionFacade:
 
         # 4. 브로커 제출. 실패하면 주문을 최종 상태로 남기고 예외를 그대로 올린다 (재전송 없음).
         #    - 확실히 접수되지 않음(BrokerAPIError, 어댑터의 사전 검증 거부) -> REJECTED
+        #      (NotImplementedError: Upbit 어댑터가 paper 모드에서 전송 전에 던진다)
         #    - 접수 여부를 모름(BrokerOrderStateUnknownError, 예상 못 한 예외) -> UNKNOWN
         #      UNKNOWN 주문은 has_open_order에 계속 잡혀 같은 종목 신규 주문을 막는다.
         try:
@@ -116,7 +117,7 @@ class OrderExecutionFacade:
         except BrokerOrderStateUnknownError:
             await self._mark_unknown(order)
             raise
-        except (BrokerAPIError, RiskLimitExceededError):
+        except (BrokerAPIError, RiskLimitExceededError, NotImplementedError):
             order.status = OrderStatus.REJECTED
             await self._orders.update(order)
             raise

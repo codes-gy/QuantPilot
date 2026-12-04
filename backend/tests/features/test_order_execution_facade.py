@@ -498,6 +498,19 @@ async def test_definite_broker_failure_marks_order_rejected(orders, positions, k
     assert (await orders.get_by_client_order_id("cid-rejected")).status == OrderStatus.REJECTED
 
 
+async def test_adapter_refusing_before_send_marks_order_rejected(orders, positions, kill_switch):
+    """Upbit 어댑터는 paper 모드에서 전송 전에 NotImplementedError를 던진다 — 보내지 않은 게
+    확실하므로 UNKNOWN(종목 차단)이 아니라 REJECTED로 남아야 한다."""
+    guard = RiskGuard(kill_switch=kill_switch)
+    broker = FakeBroker(NotImplementedError("Upbit has no paper server"))
+    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+
+    with pytest.raises(NotImplementedError):
+        await _submit_buy(facade, "cid-upbit-paper")
+
+    assert (await orders.get_by_client_order_id("cid-upbit-paper")).status == OrderStatus.REJECTED
+
+
 async def test_existing_pending_order_is_not_resent(orders, positions, kill_switch):
     """PENDING인데 결과가 없는 주문은 이전 시도가 브로커 호출 도중 죽은 것일 수 있다 — 재전송 금지."""
     guard = RiskGuard(kill_switch=kill_switch)
