@@ -45,6 +45,8 @@ docker compose exec api pytest
 
 `tests/db`(마이그레이션·저장소 모드 필터)는 `QUANTPILOT_TEST_DATABASE_URL`에 **비어 있는 테스트 전용** Postgres를
 지정했을 때만 실행됩니다. 테스트가 스키마를 지웠다 다시 만들므로 개발/운영 DB를 넣지 마세요.
+폴링 락·알림 릴레이를 실제 Redis로 확인하는 테스트 3개는 `QUANTPILOT_TEST_REDIS_URL`을 지정했을 때만 실행됩니다.
+장애 시나리오 테스트(네트워크 오류, 워커 재시작, 체결 폴링 중복)는 `tests/scenarios/`에 있고 외부 서비스 없이 돕니다.
 실행 예시는 루트 [`README.md`](../README.md)의 "테스트 실행 방법"을 참고하세요.
 
 ## 기존 DB 업그레이드 주의 (Alembic `c3f1a9d2e7b4`)

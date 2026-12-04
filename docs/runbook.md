@@ -36,6 +36,10 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
     검증되지 않았습니다 (`backend/app/features/broker/kis/client.py`). 이 단계를 건너뛰지 않습니다.
   - 확인 방법: 주문 후 `$PSQL -c "SELECT client_order_id, side, quantity, status, filled_quantity FROM orders WHERE trading_mode='paper' ORDER BY created_at DESC LIMIT 5;"`
     에서 `accepted` → `filled`로 바뀌고, `GET /api/v1/positions`에 수량이 반영되는지 봅니다.
+- [ ] KIS 모의투자에서 **거부되는 주문**(예: 잔고보다 큰 매수)과 **취소된 주문**, **장 마감까지 체결되지 않은 지정가 주문**을
+  하나씩 만들어, 각각 `rejected`/`cancelled`로 닫히는지 확인했나요? 체결 조회의 거부·취소 필드(`rjct_qty`, `cncl_yn`,
+  `cncl_cfrm_qty`)도 공식 문서 기준으로만 작성됐습니다 ([ADR 0008](./adr/0008-close-kis-orders-by-order-date.md)).
+  지난 거래일 주문은 다음 거래일 첫 폴링(10초 주기)에 닫힙니다.
 - [ ] paper 모드 로그에 `outcome UNKNOWN at broker` 오류가 있었다면 원인을 먼저 확인했나요?
   ```bash
   $C logs --since 24h celery-worker | grep -i "unknown"
@@ -55,8 +59,10 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
     ```
 - [ ] `DAILY_LOSS_LIMIT_KRW`에 값을 넣었나요? 비워 두면 일일 손실 한도가 꺼진 상태입니다.
   일일 실현손익은 모드별로 따로 쌓이므로(`daily_pnl:live:<날짜>`), live로 바꾼 날은 0원부터 다시 셉니다.
-- [ ] `UPBIT_ACCESS_KEY`/`UPBIT_SECRET_KEY`: live 모드에서는 코인 전략이 실제 Upbit 주문을 냅니다
-  (paper 모드에서는 Upbit을 호출하지 않음). 코인을 실전으로 돌릴 생각이 없다면 코인 전략을 모두 일시정지합니다.
+- [ ] `UPBIT_ACCESS_KEY`/`UPBIT_SECRET_KEY`: live 모드에서는 코인 전략이 실제 Upbit 주문을 냅니다.
+  paper 모드의 코인 주문은 Upbit 주문 API를 호출하지 않고 시세 캐시 최신가로 체결을 흉내 냈을 뿐이라(슬리피지 0, 수수료 0.05% 가정,
+  [ADR 0005](./adr/0005-simulate-paper-crypto-fills-from-price-cache.md)) 실제 Upbit 주문 경로는 검증되지 않았습니다.
+  코인을 실전으로 돌릴 생각이 없다면 코인 전략을 모두 일시정지합니다.
 
 ## 4. 남아 있는 미확인 주문 정리
 
@@ -79,12 +85,23 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
      ```sql
      UPDATE orders SET status = 'accepted', broker_order_id = '<KRX_FWDG_ORD_ORGNO>:<ODNO>' WHERE client_order_id = '<id>';
      ```
+- 체결 조회에서 주문을 찾지 못해 `unknown`이 된 주문(브로커 주문번호 **있음**)도 같은 방법으로 정리합니다.
+  이 주문은 매 주기 다시 조회하지 않습니다.
+  ```bash
+  $PSQL -c "SELECT client_order_id, symbol, side, quantity, broker_order_id, created_at FROM orders
+            WHERE trading_mode='live' AND status='unknown' AND broker_order_id IS NOT NULL;"
+  ```
+  KIS 주문 내역에서 체결 수량을 확인해, 체결이 없으면 `cancelled`로, 체결이 있으면 `filled_quantity`·`avg_fill_price`를 넣고
+  `filled`/`cancelled`로 닫은 뒤 `positions`의 수량·평단을 같이 맞춥니다 (이 경로는 포지션을 자동으로 고치지 않습니다).
 - 워커 컨테이너가 메모리 상한으로 재시작되면 주문 도중이던 건이 `pending`으로 남을 수 있습니다
   (`deploy/README.md` 메모리 구성 참고). 전환 후에도 위 쿼리를 주기적으로 확인합니다.
 
 ## 5. 전략과 포지션
 
 - [ ] 전환 전에 모든 전략을 일시정지했나요? 전환 후 하나씩 켭니다.
+- [ ] 한 종목에는 전략을 하나만 켤 수 있습니다 (두 번째는 409). 포지션은 종목 단위라, 전략을 바꿔 켜면 새 전략이 기존 포지션을
+  이어받아 자기 손절·청산 기준으로 관리합니다. 러너 로그에 `active strategies ... not trading it`가 보이면 같은 종목 전략이
+  둘 켜진 것이니 하나를 끕니다 ([ADR 0006](./adr/0006-one-active-strategy-per-symbol.md)).
 - [ ] 각 전략의 `max_position_size`(주 수)와 `stop_loss_pct`를 실전 금액 기준으로 다시 봤나요?
   - 러너는 진입 시 `max_position_size` 전량을 한 번에 시장가로 매수합니다.
   - 주문 직전 워커가 `보유 수량 + 미체결 매수 + 이번 수량 <= max_position_size`를 다시 확인하고,
@@ -108,6 +125,37 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
    - [ ] `$C ps`에서 모든 서비스가 Up (Restarting 없음)
    - [ ] `$C logs -f --tail=100 strategy-runner celery-worker`에 오류가 없음
 4. 첫 전략을 켠 뒤 첫 주문이 `accepted` → `filled`로 바뀌는지, KIS 앱의 체결 내역과 수량·가격이 같은지 직접 비교합니다.
+
+## 8. 모의투자 1주 연속 운영 (사람이 할 일)
+
+실전 전환 전에 paper 모드로 **5거래일 연속** 돌려 봅니다. 이 절은 절차만 적은 것이고, 아직 수행 기록은 없습니다.
+결과는 아래 "기록할 것"을 표로 남겨 PR이나 이 문서 아래에 붙입니다.
+
+준비 (월요일 장 시작 전)
+1. `.env`: `TRADING_MODE=paper`, KIS 모의투자 키(`KIS_PAPER_*`), `DAILY_LOSS_LIMIT_KRW`를 실전에 쓸 값과 같게 넣습니다.
+2. `bash deploy/deploy.sh` → `curl -s localhost:8000/health`가 `"trading_mode":"paper"`인지 확인합니다.
+3. 실전에 쓸 전략과 **같은 설정**으로 전략을 켭니다 (주식 1~2개, 코인을 쓸 거라면 1개). 한 종목에 하나씩.
+4. 앱으로 로그인해 하단 알림줄에 주문 알림이 뜨는지 확인할 수 있게 켜 둡니다.
+
+매일 (장 마감 뒤, 15:40 이후)
+- [ ] 모든 서비스가 Up인가요? `$C ps` (Restarting 없음), 재시작 횟수가 늘었다면 `$C logs --since 24h <서비스>`로 원인 확인
+- [ ] 오늘 주문이 전부 최종 상태로 끝났나요?
+  ```bash
+  $PSQL -c "SELECT status, count(*) FROM orders WHERE trading_mode='paper' AND created_at::date = current_date GROUP BY status;"
+  ```
+  `pending`/`unknown`이 있으면 4절 방법으로 원인을 적고 정리합니다. `accepted`는 다음 거래일 첫 폴링에 닫혀야 합니다(전날 것 확인).
+- [ ] 앱 포지션과 KIS 모의투자 계좌 잔고(HTS/MTS)의 종목·수량이 같은가요? 다르면 날짜·종목·차이를 기록합니다.
+- [ ] 로그에 아래가 있었나요? 있으면 건수와 시각을 기록합니다.
+  ```bash
+  $C logs --since 24h celery-worker celery-beat strategy-runner | grep -E "UNKNOWN|unexpected error while polling|not found in .* inquiry|active strategies|previous fill poll still running"
+  ```
+- [ ] 받은 앱 알림 수와 `orders` 행 수가 대략 맞나요? (API 재시작 중 알림은 유실될 수 있음)
+
+주말 정리 (금요일 장 마감 뒤)
+- 기록할 것: 거래일 수, 전략별 주문 수(체결/거부/취소/unknown), 포지션 불일치 건수, 서비스 재시작 횟수, 위 로그 건수,
+  실현손익 합계(`daily_pnl:paper:*`), 사람이 손으로 정리한 주문 수
+- 통과 기준(제안): 5거래일 동안 포지션 불일치 0건, 정리하지 못한 `pending`/`unknown` 0건, 원인을 모르는 재시작 0건.
+  하나라도 못 지키면 원인을 고친 뒤 다시 5거래일을 돌립니다.
 
 ## 되돌리기
 

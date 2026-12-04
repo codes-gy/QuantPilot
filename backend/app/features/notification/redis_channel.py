@@ -1,6 +1,6 @@
 """프로세스 간 알림 전달: Redis Pub/Sub.
 
-알림은 주로 Celery 워커(주문 체결/거부, 일일 손실 한도)에서 생기지만, 앱과의 WebSocket 연결은
+알림은 주로 Celery 워커(주문 체결/거부 등)에서 생기지만, 앱과의 WebSocket 연결은
 API 프로세스의 ws_manager에만 있다. 그래서 모든 프로세스는 이 채널로 Redis에 발행만 하고,
 API 프로세스의 릴레이(run_notification_relay)가 구독해 연결된 앱으로 broadcast한다.
 

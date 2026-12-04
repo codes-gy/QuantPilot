@@ -28,7 +28,7 @@ final liveWsClientProvider = Provider<LiveWsClient>((ref) {
   return client;
 });
 
-/// 백엔드 알림(주문 체결/거부/접수 불명, 일일 손실 한도 등)을 화면에 띄우기 위한 스트림.
+/// 백엔드 알림(주문 체결/거부/접수 불명 등)을 화면에 띄우기 위한 스트림.
 final liveNotificationsProvider = StreamProvider<Map<String, dynamic>>(
   (ref) => ref.watch(liveWsClientProvider).notifications,
 );
