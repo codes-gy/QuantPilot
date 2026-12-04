@@ -16,7 +16,7 @@ task는 paper 모드에서도 live 키가 있으면 6시간마다 실전 토큰�
 
 ## 조치
 
-- 커밋 `757bcce` (브랜치 `improve/phase2`)
+- 커밋 `757bcce` (브랜치 `improve/phase2`, PR #13)
 - `broker/factory.py`(`kis_credentials`, `is_live_mode`), `broker/kis/client.py`, `broker/kis/tasks.py`
 - 테스트: `tests/features/test_kis_credentials_selection.py` 5개
 

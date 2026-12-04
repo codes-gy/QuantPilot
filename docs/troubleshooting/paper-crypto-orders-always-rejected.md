@@ -20,7 +20,7 @@
 
 ## 조치
 
-- 커밋 `c08a125` (브랜치 `improve/phase2`)
+- 커밋 `c08a125` (브랜치 `improve/phase2`, PR #13)
 - `broker/upbit/paper.py`(새 파일), `broker/factory.py`, `broker/upbit/client.py`(문서 문구), `ARCHITECTURE.md`
 - 테스트: `backend/tests/features/test_upbit_paper_broker.py` 8개
 

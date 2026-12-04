@@ -19,7 +19,7 @@
 
 ## 조치
 
-- 커밋 `848b4fb`(백엔드), `979c139`(앱) (브랜치 `improve/phase2`)
+- 커밋 `848b4fb`(백엔드), `979c139`(앱) (브랜치 `improve/phase2`, PR #13)
 - 백엔드: `notification/redis_channel.py`(새 파일), `notification/factory.py`, `main.py`(lifespan 릴레이), `trading/facade.py`·`tasks.py`(주문 알림),
   `ws_channel.py` 삭제
 - 앱: `core/network/ws_client.dart`, `core/di/providers.dart`, `main.dart`(알림줄), `test/ws_client_test.dart`, `test/widget_test.dart`

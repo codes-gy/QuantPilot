@@ -17,7 +17,7 @@
 
 ## 조치
 
-- 커밋 `e4ea76e` (브랜치 `improve/phase2`)
+- 커밋 `e4ea76e` (브랜치 `improve/phase2`, PR #13)
 - `tests/features/test_strategy_runner.py` 12개(+ 종목 중복 1개는 별도 커밋 `c7a8c6b`), `strategy/runner.py`(죽은 검사 삭제)
 
 ## 결과

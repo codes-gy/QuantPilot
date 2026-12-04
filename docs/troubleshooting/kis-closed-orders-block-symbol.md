@@ -18,7 +18,7 @@
 
 ## 조치
 
-- 커밋 `b14874d` (브랜치 `improve/phase2`)
+- 커밋 `b14874d` (브랜치 `improve/phase2`, PR #13)
 - `broker/base.py`(`ordered_at` 인자, `unknown` 상태), `broker/kis/client.py`, `trading/facade.py`, `trading/repository.py`(`list_pending`에서 `unknown` 제외)
 - 테스트: `tests/features/test_kis_fill_status.py` 10개, `tests/db/test_trading_mode_db.py` 1개 추가
 

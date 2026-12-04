@@ -19,7 +19,7 @@
 
 ## 조치
 
-- 커밋 `c22af1f` (브랜치 `improve/phase2`)
+- 커밋 `c22af1f` (브랜치 `improve/phase2`, PR #13)
 - `trading/ports.py`·`repository.py`(`record_fill_progress`), `trading/facade.py`, `trading/tasks.py`(`_poll_pending_order_fills_single_flight`)
 - 테스트: `tests/features/test_order_execution_facade.py`(겹침 1개), `tests/features/test_poll_single_flight.py`(4개, 1개는 실제 Redis),
   `tests/db/test_fill_polling_race_db.py`(Postgres 2개), `tests/scenarios/test_failure_scenarios.py`(task 경로 1개)

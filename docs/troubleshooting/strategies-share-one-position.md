@@ -17,7 +17,7 @@
 
 ## 조치
 
-- 커밋 `c7a8c6b` (브랜치 `improve/phase2`)
+- 커밋 `c7a8c6b` (브랜치 `improve/phase2`, PR #13)
 - `strategy/service.py`(`StrategySymbolConflictError`), `strategy/router.py`(409), `strategy/runner.py`(`_strategies_by_symbol`),
   Flutter `strategy_repository.dart`(주석)
 - 테스트: `tests/features/test_strategy_service.py` 3개, `tests/features/test_strategy_runner.py` 1개

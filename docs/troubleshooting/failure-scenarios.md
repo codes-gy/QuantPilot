@@ -29,7 +29,7 @@ KIS 어댑터의 체결 조회는 httpx 오류를 감싸지 않으므로, 한 �
 
 ## 조치
 
-- 커밋 `38bcea5` (브랜치 `improve/phase2`)
+- 커밋 `38bcea5` (브랜치 `improve/phase2`, PR #13)
 - `tests/scenarios/test_failure_scenarios.py` 7개, `tests/scenarios/conftest.py`, `trading/tasks.py`(주문 단위 예외 격리)
 - 실제 인프라가 필요한 변형: `tests/db/test_fill_polling_race_db.py`(Postgres), `tests/features/test_poll_single_flight.py`·
   `tests/features/test_notification_relay.py`(Redis, `QUANTPILOT_TEST_REDIS_URL`)
