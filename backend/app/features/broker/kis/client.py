@@ -1,8 +1,8 @@
 """한국투자증권 REST 주문/계좌 어댑터.
 
 paper(모의투자)와 live(실전투자)는 base_url, app_key/secret, TR_ID 접두어가 전부 달라
-동일 클래스를 credential 세트만 바꿔 재사용한다. live 여부는 반드시 factory.py를 통해서만
-결정되며 이 클래스 스스로 TRADING_MODE를 읽지 않는다 (실수 방지).
+동일 클래스를 credential 세트만 바꿔 재사용한다. live 여부와 자격증명은 반드시 factory.py가
+골라 생성자로 넘기며, 이 클래스 스스로 TRADING_MODE나 KIS_* 설정을 읽지 않는다 (실수 방지).
 
 주문번호(ODNO)만으로는 정정취소가 불가능하고 한국거래소전송주문조직번호
 (KRX_FWDG_ORD_ORGNO)가 함께 필요하다 — 우리 공용 인터페이스(BrokerAdapter)는
@@ -15,7 +15,6 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from app.core.config import get_settings
 from app.core.exceptions import BrokerAPIError, BrokerOrderStateUnknownError, SymbolNotFoundError
 from app.core.logging import get_logger
 from app.features.broker.base import (
@@ -54,15 +53,10 @@ def _qty(row: dict, field: str) -> float:
 class KISBrokerAdapter(BrokerAdapter):
     asset_class = AssetClass.KR_STOCK
 
-    def __init__(self, live: bool) -> None:
-        settings = get_settings()
+    def __init__(self, live: bool, credentials: KISCredentials) -> None:
+        # 자격증명은 broker.factory.kis_credentials()가 live 여부에 맞춰 골라 넘긴다.
         self._live = live
-        creds = KISCredentials(
-            app_key=settings.kis_live_app_key if live else settings.kis_paper_app_key,
-            app_secret=settings.kis_live_app_secret if live else settings.kis_paper_app_secret,
-            base_url=settings.kis_live_base_url if live else settings.kis_paper_base_url,
-            account_no=settings.kis_live_account_no if live else settings.kis_paper_account_no,
-        )
+        creds = credentials
         self._creds = creds
         self._auth = KISAuth(creds, mode_key="live" if live else "paper")
         self._http = httpx.AsyncClient(base_url=creds.base_url, timeout=5.0)

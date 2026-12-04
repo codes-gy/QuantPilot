@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from app.features.broker.kis import client as kis_client
+from app.features.broker.kis.auth import KISCredentials
 from app.features.broker.kis.client import KISBrokerAdapter
 from app.features.risk.guard import RiskGuard
 from app.features.trading.facade import OrderExecutionFacade
@@ -25,6 +26,9 @@ ORDERED_LAST_FRIDAY_UTC = datetime(2026, 12, 4, 0, 30)  # KST 금요일 09:30
 @pytest.fixture(autouse=True)
 def fixed_today(monkeypatch):
     monkeypatch.setattr(kis_client, "_kst_today", lambda: TODAY)
+
+
+_CREDS = KISCredentials(app_key="k", app_secret="s", base_url="https://kis.test", account_no="12345678-01")
 
 
 def _row(**overrides) -> dict:
@@ -43,7 +47,7 @@ def _adapter(rows: list[dict], seen: dict | None = None) -> KISBrokerAdapter:
             seen.update(request.url.params)
         return httpx.Response(200, json={"rt_cd": "0", "msg1": "조회 완료", "output1": rows})
 
-    adapter = KISBrokerAdapter(live=False)
+    adapter = KISBrokerAdapter(live=False, credentials=_CREDS)
     adapter._http = httpx.AsyncClient(base_url="https://kis.test", transport=httpx.MockTransport(handler))
 
     async def fake_headers(tr_id: str) -> dict:
