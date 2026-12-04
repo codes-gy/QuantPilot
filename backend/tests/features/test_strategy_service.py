@@ -8,6 +8,7 @@ from app.features.strategy.service import (
     StrategyActiveError,
     StrategyNotFoundError,
     StrategyService,
+    StrategySymbolConflictError,
 )
 
 
@@ -164,3 +165,32 @@ async def test_update_or_delete_missing_strategy_raises_not_found():
         await service.update_strategy(1, _payload())
     with pytest.raises(StrategyNotFoundError):
         await service.delete_strategy(1)
+
+
+async def test_second_strategy_on_same_symbol_cannot_be_activated():
+    """M6: 포지션은 종목당 하나라 두 전략이 같은 종목을 동시에 매매하면 서로의 수량을 팔게 된다."""
+    repo = InMemoryStrategyRepository([_strategy(id=1, status=StrategyStatus.ACTIVE), _strategy(id=2)])
+    service = StrategyService(repo)
+
+    with pytest.raises(StrategySymbolConflictError):
+        await service.set_status(2, StrategyStatus.ACTIVE)
+    assert (await repo.get(2)).status == StrategyStatus.PAUSED
+
+
+async def test_same_symbol_in_other_asset_class_or_after_pause_is_allowed():
+    repo = InMemoryStrategyRepository([
+        _strategy(id=1, status=StrategyStatus.ACTIVE),
+        _strategy(id=2),
+        _strategy(id=3, asset_class="crypto", symbol="KRW-BTC"),
+    ])
+    service = StrategyService(repo)
+    await service.set_status(3, StrategyStatus.ACTIVE)
+
+    await service.set_status(1, StrategyStatus.PAUSED)
+    await service.set_status(2, StrategyStatus.ACTIVE)
+    assert sorted(s.id for s in await repo.list_active()) == [2, 3]
+
+
+async def test_reactivating_the_already_active_strategy_is_not_a_conflict():
+    repo = InMemoryStrategyRepository([_strategy(id=1, status=StrategyStatus.ACTIVE)])
+    await StrategyService(repo).set_status(1, StrategyStatus.ACTIVE)

@@ -168,3 +168,16 @@ async def test_no_rebuy_after_stop_loss_until_entry_condition_resets(world, guar
     await runner._evaluate_strategy(_strategy(), _tick(120), guard)  # 매수 조건이 한 번 거짓
     await runner._evaluate_strategy(_strategy(), _tick(90), guard)
     assert world.sides == ["sell", "buy"]
+
+
+def test_runner_refuses_to_trade_a_symbol_watched_by_two_active_strategies():
+    """M6: 활성화 검사 이전에 만들어졌거나 동시에 켜져서 같은 종목 활성 전략이 둘 이상이면,
+    어느 쪽이 포지션 주인인지 알 수 없으므로 그 종목은 아예 평가하지 않는다."""
+    a = _strategy(id=1, symbol="005930")
+    b = _strategy(id=2, symbol="005930")
+    c = _strategy(id=3, symbol="000660")
+    crypto = _strategy(id=4, asset_class="crypto", symbol="KRW-BTC")
+
+    grouped = runner._strategies_by_symbol([a, b, c, crypto], runner.AssetClass.KR_STOCK)
+
+    assert grouped == {"000660": c}

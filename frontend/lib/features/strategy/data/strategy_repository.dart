@@ -29,7 +29,8 @@ class StrategyRepository {
   /// 꺼진 전략을 삭제한다. 실행 중이면 서버가 409를 돌려준다.
   Future<void> delete(int id) => _api.dio.delete('/strategies/$id');
 
-  /// 전략을 켠다. 설정이 잘못돼 있으면 서버가 422와 함께 이유(detail)를 돌려준다.
+  /// 전략을 켠다. 설정이 잘못돼 있으면 422, 같은 종목에 이미 켜진 전략이 있으면 409와 함께
+  /// 이유(detail)를 돌려준다.
   Future<Strategy> activate(int id) => _setStatus(id, 'activate');
 
   /// 전략을 끈다. 신규 주문뿐 아니라 보유 포지션의 손절/익절 감시도 멈춘다.

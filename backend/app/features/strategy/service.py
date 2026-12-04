@@ -22,6 +22,14 @@ class StrategyActiveError(QuantPilotError):
     """실행 중인 전략은 수정/삭제할 수 없음 — 먼저 꺼야 한다."""
 
 
+class StrategySymbolConflictError(QuantPilotError):
+    """같은 종목을 매매하는 다른 전략이 이미 켜져 있음.
+
+    포지션은 (모드, 종목)당 하나라서, 두 전략이 같은 종목을 동시에 매매하면 한 전략이 다른
+    전략이 산 수량까지 자기 청산/손절 규칙으로 팔게 된다. 그래서 종목당 활성 전략은 하나만 둔다.
+    """
+
+
 def validate_runnable(strategy: Strategy) -> None:
     """러너가 실제로 실행할 수 있는 설정인지 확인한다 (켜기 직전에 호출)."""
     problems: list[str] = []
@@ -83,6 +91,18 @@ class StrategyService:
         strategy = await self._get_paused(strategy_id, "삭제")
         await self._strategies.delete(strategy)
 
+    async def _assert_symbol_not_taken(self, strategy: Strategy) -> None:
+        for other in await self._strategies.list_active():
+            if (
+                other.id != strategy.id
+                and other.asset_class == strategy.asset_class
+                and other.symbol == strategy.symbol
+            ):
+                raise StrategySymbolConflictError(
+                    f"{strategy.symbol}은(는) 이미 켜진 전략 '{other.name}'(#{other.id})이 매매 중이에요. "
+                    "한 종목에는 전략을 하나만 켤 수 있어요. 그 전략을 먼저 꺼 주세요."
+                )
+
     async def set_status(self, strategy_id: int, status: StrategyStatus) -> Strategy:
         """전략을 켜거나(active) 끈다(paused). 켤 때만 설정 검증을 한다 — 끄는 것은
         잘못된 설정이라도 항상 허용되어야 하는 안전 동작이다.
@@ -92,5 +112,6 @@ class StrategyService:
             raise StrategyNotFoundError(f"strategy {strategy_id} not found")
         if status is StrategyStatus.ACTIVE:
             validate_runnable(strategy)
+            await self._assert_symbol_not_taken(strategy)
         strategy.status = status
         return await self._strategies.update(strategy)

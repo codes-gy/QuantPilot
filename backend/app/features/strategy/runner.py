@@ -118,16 +118,35 @@ async def _evaluate_strategy(
     logger.info("submitted %s order for strategy %s (%s)", signal.value, strategy.id, strategy.symbol)
 
 
+def _strategies_by_symbol(strategies: list[Strategy], asset_class: AssetClass) -> dict[str, Strategy]:
+    """종목별 활성 전략. 포지션은 종목당 하나라 한 종목은 한 전략만 매매해야 한다.
+
+    켜기 API가 중복을 막지만(StrategyService), 그 검사 이전에 켜졌거나 동시에 켜진 전략이
+    있으면 어느 전략이 포지션 주인인지 알 수 없다 — 그 종목은 아무 전략도 평가하지 않는다.
+    """
+    grouped: dict[str, list[Strategy]] = defaultdict(list)
+    for strategy in strategies:
+        if strategy.asset_class == asset_class.value:
+            grouped[strategy.symbol].append(strategy)
+
+    result: dict[str, Strategy] = {}
+    for symbol, owners in grouped.items():
+        if len(owners) > 1:
+            logger.error(
+                "symbol %s has %d active strategies %s; not trading it until only one is active",
+                symbol, len(owners), [s.id for s in owners],
+            )
+            continue
+        result[symbol] = owners[0]
+    return result
+
+
 async def _run_asset_class(asset_class: AssetClass, risk_guard: RiskGuard) -> None:
     price_cache = get_price_cache()
     price_history: dict[str, list[float]] = defaultdict(list)
 
     while True:
-        strategies = await _load_active_strategies()
-        symbol_strategies: dict[str, list[Strategy]] = defaultdict(list)
-        for strategy in strategies:
-            if strategy.asset_class == asset_class.value:
-                symbol_strategies[strategy.symbol].append(strategy)
+        symbol_strategies = _strategies_by_symbol(await _load_active_strategies(), asset_class)
         watched_symbols = list(symbol_strategies.keys())
 
         if not watched_symbols:
@@ -161,12 +180,14 @@ async def _run_asset_class(asset_class: AssetClass, risk_guard: RiskGuard) -> No
             if not await risk_guard.is_trading_allowed():
                 continue
 
-            for strategy in symbol_strategies.get(symbol, []):
-                try:
-                    await _evaluate_strategy(strategy, snapshot, risk_guard)
-                except Exception:
-                    # 한 전략의 평가 오류가 같은 자산군의 다른 전략 감시까지 멈추지 않게 한다.
-                    logger.exception("strategy %s evaluation failed", strategy.id)
+            strategy = symbol_strategies.get(symbol)
+            if strategy is None:
+                continue
+            try:
+                await _evaluate_strategy(strategy, snapshot, risk_guard)
+            except Exception:
+                # 한 전략의 평가 오류가 같은 자산군의 다른 전략 감시까지 멈추지 않게 한다.
+                logger.exception("strategy %s evaluation failed", strategy.id)
 
         await subscription.aclose()
 
