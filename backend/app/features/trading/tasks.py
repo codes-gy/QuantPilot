@@ -72,6 +72,7 @@ async def _submit_order(
                 audit_log=SqlAlchemyKillSwitchAuditLogRepository(db),
             ),
             broker=get_broker_adapter(AssetClass(asset_class)),
+            notifier=get_notification_service(),
         )
         order = await facade.submit_order(
             symbol=symbol,
@@ -151,6 +152,7 @@ async def _poll_pending_order_fills() -> int:
                         audit_log=SqlAlchemyKillSwitchAuditLogRepository(db),
                     ),
                     broker=get_broker_adapter(AssetClass(asset_class)),
+                    notifier=get_notification_service(),
                 )
             return facades[asset_class]
 

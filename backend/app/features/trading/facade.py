@@ -13,6 +13,7 @@ import uuid
 from app.core.exceptions import BrokerAPIError, BrokerOrderStateUnknownError, RiskLimitExceededError
 from app.core.logging import get_logger
 from app.features.broker.base import BrokerAdapter, OrderRequest
+from app.features.notification.service import NotificationService
 from app.features.risk.guard import RiskGuard
 from app.features.trading.models import Order, OrderStatus, Position
 from app.features.trading.ports import OrderRepository, PositionRepository
@@ -27,11 +28,25 @@ class OrderExecutionFacade:
         positions: PositionRepository,
         risk_guard: RiskGuard,
         broker: BrokerAdapter,
+        notifier: NotificationService | None = None,
     ) -> None:
         self._orders = orders
         self._positions = positions
         self._risk_guard = risk_guard
         self._broker = broker
+        self._notifier = notifier
+
+    async def _notify(self, event_type: str, order: Order, detail: str = "") -> None:
+        """주문 상태 변화를 앱에 알린다. 알림 실패가 주문 처리를 멈추면 안 된다."""
+        if self._notifier is None:
+            return
+        message = f"[{order.trading_mode}] {order.symbol} {order.side} {order.quantity:g}"
+        if detail:
+            message = f"{message} — {detail}"
+        try:
+            await self._notifier.notify(event_type, message)
+        except Exception:
+            logger.exception("failed to send %s notification for order %s", event_type, order.client_order_id)
 
     async def submit_order(
         self,
@@ -117,9 +132,10 @@ class OrderExecutionFacade:
         except BrokerOrderStateUnknownError:
             await self._mark_unknown(order)
             raise
-        except (BrokerAPIError, RiskLimitExceededError, NotImplementedError):
+        except (BrokerAPIError, RiskLimitExceededError, NotImplementedError) as exc:
             order.status = OrderStatus.REJECTED
             await self._orders.update(order)
+            await self._notify("order_rejected", order, str(exc))
             raise
         except Exception as exc:
             await self._mark_unknown(order)
@@ -146,6 +162,7 @@ class OrderExecutionFacade:
             "resolve it manually; new orders for this symbol stay blocked until then",
             order.client_order_id, order.symbol, order.side, order.quantity,
         )
+        await self._notify("order_unknown", order, "접수 여부를 알 수 없어요. 증권사 주문 내역을 확인해 주세요")
 
     async def _assert_position_limits(
         self, *, symbol: str, side: str, quantity: float, max_position_size: float | None
@@ -202,6 +219,10 @@ class OrderExecutionFacade:
 
         if newly_filled > 0 and avg_fill_price is not None:
             await self._settle_fill(order, filled_quantity=newly_filled, fill_price=avg_fill_price)
+        if status in (OrderStatus.REJECTED, OrderStatus.CANCELLED):
+            await self._notify(f"order_{status.value}", order, f"체결 {filled_quantity:g}")
+        elif status is OrderStatus.UNKNOWN:
+            await self._notify("order_unknown", order, "증권사에서 주문을 찾지 못했어요. 주문 내역을 확인해 주세요")
 
         return order
 
@@ -234,6 +255,7 @@ class OrderExecutionFacade:
             filled_quantity=filled_quantity,
             fill_price=fill_price,
         )
+        await self._notify("order_filled", order, f"체결 {filled_quantity:g} @ {fill_price:,.0f}")
         if order.side == "sell" and realized_pnl != 0.0:
             await self._risk_guard.record_fill_pnl(realized_pnl)
 

@@ -620,3 +620,45 @@ async def test_overlapping_polls_apply_the_same_fill_only_once(orders, positions
 
     position = await positions.get_by_symbol("005930")
     assert position.quantity == 10  # 수정 전: 20 (같은 체결을 두 번 반영)
+
+
+async def test_fill_rejection_and_unknown_are_notified(orders, positions, kill_switch, notifier):
+    """기획: 체결·거부·접수 불명 주문이 앱 알림으로 나가야 한다 (전송 경로는 Redis Pub/Sub)."""
+    guard = RiskGuard(kill_switch=kill_switch)
+
+    def facade(result) -> OrderExecutionFacade:
+        return OrderExecutionFacade(
+            orders=orders, positions=positions, risk_guard=guard, broker=FakeBroker(result), notifier=notifier
+        )
+
+    await facade(OrderResult(broker_order_id="b1", status="filled", filled_quantity=2, avg_fill_price=70_000)).submit_order(
+        symbol="005930", side="buy", max_position_size=10, asset_class="kr_stock", quantity=2, client_order_id="n1"
+    )
+    with pytest.raises(BrokerAPIError):
+        await facade(BrokerAPIError("rejected")).submit_order(
+            symbol="000660", side="buy", max_position_size=10, asset_class="kr_stock", quantity=1, client_order_id="n2"
+        )
+    with pytest.raises(BrokerOrderStateUnknownError):
+        await facade(BrokerOrderStateUnknownError("timeout")).submit_order(
+            symbol="035420", side="buy", max_position_size=10, asset_class="kr_stock", quantity=1, client_order_id="n3"
+        )
+
+    assert [event for event, _ in notifier.events] == ["order_filled", "order_rejected", "order_unknown"]
+    assert "005930" in notifier.events[0][1]
+
+
+async def test_notification_failure_does_not_break_order_processing(orders, positions, kill_switch):
+    class BrokenNotifier:
+        async def notify(self, event_type: str, message: str) -> None:
+            raise ConnectionError("redis down")
+
+    facade = OrderExecutionFacade(
+        orders=orders, positions=positions, risk_guard=RiskGuard(kill_switch=kill_switch),
+        broker=FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=1, avg_fill_price=1)),
+        notifier=BrokenNotifier(),
+    )
+    order = await facade.submit_order(
+        symbol="005930", side="buy", max_position_size=10, asset_class="kr_stock", quantity=1, client_order_id="n4"
+    )
+    assert order.status == OrderStatus.FILLED
+    assert (await positions.get_by_symbol("005930")).quantity == 1
