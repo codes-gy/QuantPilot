@@ -88,21 +88,12 @@ async def _evaluate_strategy(
     if signal is Signal.HOLD and position is None and strategy.entry_rule:
         candidate = evaluate_entry(strategy.entry_rule, snapshot)
         _submit_guard.entry_evaluated(strategy.id, candidate)
-        if candidate is Signal.BUY:
-            # TODO: 지금은 max_position_size 전량을 한 번에 매수하는 단순 사이징이다.
-            #       분할 매수/자금 배분 등 정교한 사이징 규칙은 이후 개선 대상.
-            # 포지션 한도(보유 수량 + 미체결 매수 + 이번 수량)는 주문 직전 워커의
-            # OrderExecutionFacade가 DB 기준으로 다시 확인한다. 여기서는 신호 단계의 사전 점검만 한다
-            # (지금은 포지션이 없을 때만 진입하므로 held_qty는 0이다 — 피라미딩을 넣으면 의미가 생긴다).
-            held_qty = position[0] if position is not None else 0.0
-            try:
-                await risk_guard.check_position_size(
-                    held_qty + strategy.max_position_size, strategy.max_position_size
-                )
-            except RiskLimitExceededError as exc:
-                logger.info("entry blocked by position size limit: %s", exc)
-            else:
-                signal = candidate
+        # TODO: 지금은 max_position_size 전량을 한 번에 매수하는 단순 사이징이다.
+        #       분할 매수/자금 배분 등 정교한 사이징 규칙은 이후 개선 대상.
+        # 포지션 한도(보유 수량 + 미체결 매수 + 이번 수량)는 주문 직전 워커의 OrderExecutionFacade가
+        # DB 기준으로 확인한다. 예전에는 여기서도 check_position_size(0 + 한도, 한도)를 불렀는데,
+        # 포지션이 없을 때만 진입하므로 항상 통과하는 검사라 지웠다 (피라미딩을 넣을 때 다시 설계).
+        signal = candidate
 
     if signal is Signal.HOLD:
         return
