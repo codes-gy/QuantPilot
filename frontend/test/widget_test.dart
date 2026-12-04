@@ -4,6 +4,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:quantpilot/core/auth/auth_state_provider.dart';
+import 'package:quantpilot/core/di/providers.dart';
+import 'package:quantpilot/core/network/ws_client.dart';
 import 'package:quantpilot/features/dashboard/data/dashboard_repository.dart';
 import 'package:quantpilot/features/dashboard/domain/daily_pnl_status.dart';
 import 'package:quantpilot/features/dashboard/domain/position_summary.dart';
@@ -79,6 +81,8 @@ Widget _app() => ProviderScope(
         dashboardRepositoryProvider.overrideWithValue(_FakeDashboardRepository()),
         ordersRepositoryProvider.overrideWithValue(_FakeOrdersRepository()),
         authStateProvider.overrideWith((ref) => _FakeAuthStateNotifier()),
+        // 위젯 테스트에서 실제 WebSocket 연결을 열지 않는다 (토큰 없음 -> 연결 안 함).
+        liveWsClientProvider.overrideWithValue(LiveWsClient(readToken: () async => null)),
       ],
       child: const QuantPilotApp(),
     );
@@ -102,6 +106,9 @@ void main() {
           dashboardRepositoryProvider.overrideWithValue(_FakeDashboardRepository()),
           ordersRepositoryProvider.overrideWithValue(_FakeOrdersRepository()),
           authStateProvider.overrideWith((ref) => _FakeAuthStateNotifier()),
+          liveWsClientProvider.overrideWithValue(LiveWsClient(readToken: () async => null)),
+        // 위젯 테스트에서 실제 WebSocket 연결을 열지 않는다 (토큰 없음 -> 연결 안 함).
+        liveWsClientProvider.overrideWithValue(LiveWsClient(readToken: () async => null)),
         ],
         child: const QuantPilotApp(),
       ),
