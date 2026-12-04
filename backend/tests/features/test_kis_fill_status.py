@@ -134,3 +134,27 @@ async def test_rejected_kis_order_releases_the_symbol_for_new_signals(kill_switc
     updated = await facade.poll_and_apply_fill(order)
     assert updated.status == OrderStatus.REJECTED
     assert await orders.list_pending() == []
+
+
+async def test_other_order_in_the_response_is_never_used_for_this_order():
+    """응답에 우리 주문번호가 없으면 다른 주문 행(rows[0])을 가져다 쓰지 않는다.
+
+    수정 전: 일치하는 odno가 없으면 첫 행을 썼다 — 다른 주문의 체결 수량·단가가 이 주문의
+    포지션·손익으로 반영될 수 있었다. 지난 거래일이면 unknown(사람 확인), 당일이면 accepted 유지.
+    """
+    other = _row(ord_dt="20261204", odno="0000999999", tot_ccld_qty="10", avg_prvs="71000", rmn_qty="0")
+    previous = await _adapter([other]).get_order_fill_status("91252:0000117057", ordered_at=ORDERED_LAST_FRIDAY_UTC)
+    assert (previous.status, previous.filled_quantity) == ("unknown", 0)
+
+    today = await _adapter([_row(odno="0000999999", tot_ccld_qty="10", avg_prvs="71000", rmn_qty="0")]).get_order_fill_status(
+        "91252:0000117057", ordered_at=ORDERED_TODAY_UTC
+    )
+    assert (today.status, today.filled_quantity) == ("accepted", 0)
+
+
+async def test_order_number_matches_without_leading_zeros():
+    """주문번호 앞자리 0 표기가 달라도 같은 주문으로 본다."""
+    result = await _adapter([_row(odno="117057", tot_ccld_qty="10", avg_prvs="70000", rmn_qty="0")]).get_order_fill_status(
+        "91252:0000117057", ordered_at=ORDERED_TODAY_UTC
+    )
+    assert (result.status, result.filled_quantity) == ("filled", 10)

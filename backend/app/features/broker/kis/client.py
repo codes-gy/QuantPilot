@@ -238,7 +238,10 @@ class KISBrokerAdapter(BrokerAdapter):
             raise BrokerAPIError(f"KIS inquire-daily-ccld failed: {data.get('msg1', response.text)}")
 
         rows = data.get("output1", [])
-        row = next((r for r in rows if r.get("odno") == odno), rows[0] if rows else None)
+        # 우리 주문번호와 같은 행만 쓴다. 다른 주문 행(예: rows[0])을 쓰면 그 주문의 체결이 이 주문의
+        # 포지션·손익으로 잘못 반영된다. 앞자리 0 표기 차이는 같은 주문으로 본다.
+        wanted = odno.lstrip("0")
+        row = next((r for r in rows if str(r.get("odno") or "").lstrip("0") == wanted), None)
         if row is None:
             if session_over:
                 logger.warning(
