@@ -29,6 +29,19 @@ class OrderRepository(ABC):
         ...
 
     @abstractmethod
+    async def record_fill_progress(
+        self, order: Order, *, status: str, filled_quantity: float, avg_fill_price: float | None
+    ) -> bool:
+        """체결 진행 상황을 조건부로 기록한다 (compare-and-set).
+
+        order 객체가 들고 있는 status/filled_quantity가 DB의 현재 값과 같을 때만 새 값으로 바꾸고
+        True를 돌려준다. 다른 폴링이 먼저 같은 체결을 기록했으면 아무것도 바꾸지 않고 False를
+        돌려준다 — 호출부는 False면 포지션/손익에 반영하지 않는다. 어느 쪽이든 order는 DB의
+        최신 값으로 다시 읽힌다. 호출 전에 order 객체를 직접 수정하면 안 된다.
+        """
+        ...
+
+    @abstractmethod
     async def add(self, order: Order) -> Order: ...
 
     @abstractmethod

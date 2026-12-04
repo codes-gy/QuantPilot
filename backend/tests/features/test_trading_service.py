@@ -22,6 +22,9 @@ class _UnusedOrderRepository(OrderRepository):
     async def open_buy_quantity(self, symbol: str):
         raise NotImplementedError
 
+    async def record_fill_progress(self, order, *, status, filled_quantity, avg_fill_price):
+        raise NotImplementedError
+
     async def add(self, order):
         raise NotImplementedError
 

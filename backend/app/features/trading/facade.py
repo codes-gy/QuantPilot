@@ -187,10 +187,18 @@ class OrderExecutionFacade:
         previously_filled = order.filled_quantity
         newly_filled = filled_quantity - previously_filled
 
-        order.status = status
-        order.filled_quantity = filled_quantity
-        order.avg_fill_price = avg_fill_price
-        order = await self._orders.update(order)
+        # 폴링이 겹쳐 돌면(이전 실행이 10초를 넘김 등) 두 작업이 같은 이전 filled_quantity를 읽고
+        # 같은 신규 체결분을 두 번 반영할 수 있다. 주문 행을 조건부로 갱신해, 먼저 기록한 쪽만
+        # 포지션/손익에 반영하고 나머지는 건너뛴다.
+        claimed = await self._orders.record_fill_progress(
+            order, status=status, filled_quantity=filled_quantity, avg_fill_price=avg_fill_price
+        )
+        if not claimed:
+            logger.info(
+                "fill update for order %s was already recorded by another poll; skipping settlement",
+                order.client_order_id,
+            )
+            return order
 
         if newly_filled > 0 and avg_fill_price is not None:
             await self._settle_fill(order, filled_quantity=newly_filled, fill_price=avg_fill_price)

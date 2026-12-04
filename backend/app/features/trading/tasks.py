@@ -8,11 +8,14 @@ Celery task 자체는 동기 컨텍스트이므로, 매 실행마다 독립된 D
 run_async(asyncio.run + 루프별 연결 정리)로 파사드(비동기)를 호출한다 — FastAPI 요청 스코프 세션과는 무관하다.
 """
 
+import uuid
+
 from app.celery_app import celery_app
 from app.core.async_runner import run_async
 from app.core.config import get_settings
 from app.core.exceptions import BrokerAPIError
 from app.core.logging import get_logger
+from app.db.redis import get_redis
 from app.db.session import AsyncSessionLocal
 from app.features.broker.base import AssetClass
 from app.features.broker.factory import get_broker_adapter
@@ -26,6 +29,14 @@ from app.features.trading.facade import OrderExecutionFacade
 from app.features.trading.repository import SqlAlchemyOrderRepository, SqlAlchemyPositionRepository
 
 logger = get_logger(__name__)
+
+# 체결 확인 폴링 단일 실행 락. 한 번의 폴링이 beat 주기(10초)를 넘기면 다음 실행이 겹쳐 돌 수 있다
+# (워커 동시 실행 수 > 1). TTL은 워커가 락을 쥔 채 죽어도 영원히 막히지 않게 하는 상한이다.
+_POLL_LOCK_TTL_SECONDS = 120
+# 내가 잡은 락일 때만 지운다 — TTL이 지나 다른 실행이 잡은 락을 늦게 끝난 실행이 지우지 않게.
+_RELEASE_LOCK_SCRIPT = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
+)
 
 
 async def _submit_order(
@@ -157,10 +168,32 @@ async def _poll_pending_order_fills() -> int:
     return checked
 
 
+def _poll_lock_key() -> str:
+    return f"lock:poll-pending-order-fills:{get_settings().trading_mode.value}"
+
+
+async def _poll_pending_order_fills_single_flight() -> int:
+    """앞선 폴링이 아직 돌고 있으면 이번 실행은 건너뛴다 (반환값 0).
+
+    이 락은 1차 방어다. 락이 TTL로 풀린 뒤 겹치는 경우까지 막기 위해, 실제 반영은
+    OrderExecutionFacade가 주문 행을 조건부로 갱신(record_fill_progress)한 쪽만 한다.
+    """
+    redis = get_redis()
+    key = _poll_lock_key()
+    token = str(uuid.uuid4())
+    if not await redis.set(key, token, nx=True, ex=_POLL_LOCK_TTL_SECONDS):
+        logger.info("previous fill poll still running; skipping this cycle")
+        return 0
+    try:
+        return await _poll_pending_order_fills()
+    finally:
+        await redis.eval(_RELEASE_LOCK_SCRIPT, 1, key, token)
+
+
 @celery_app.task
 def poll_pending_order_fills() -> int:
     """celery-beat 주기 작업. 접수 확인만 반환하는 브로커(KIS)의 체결 여부를 짧은 주기로
     확인해서 포지션/일일 손실 한도 서킷브레이커에 반영한다 (자세한 배경은
     ARCHITECTURE.md 참고).
     """
-    return run_async(_poll_pending_order_fills())
+    return run_async(_poll_pending_order_fills_single_flight())

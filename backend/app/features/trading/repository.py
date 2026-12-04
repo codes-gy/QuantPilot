@@ -4,7 +4,7 @@
 같은 DB를 둔 채 TRADING_MODE를 바꿔도 다른 모드의 포지션·미체결 주문이 섞이지 않게 하기 위함이다.
 """
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import TradingMode
@@ -80,6 +80,29 @@ class SqlAlchemyOrderRepository(OrderRepository):
             .where(Order.status.in_([s.value for s in _NON_FINAL_STATUSES]))
         )
         return float(result.scalar_one())
+
+    async def record_fill_progress(
+        self, order: Order, *, status: str, filled_quantity: float, avg_fill_price: float | None
+    ) -> bool:
+        # 한 문장짜리 조건부 UPDATE라 Postgres가 행 잠금으로 직렬화한다. 동시에 들어온 두 폴링 중
+        # 뒤에 온 쪽은 앞 트랜잭션이 커밋된 뒤 WHERE를 다시 평가해 0행이 된다.
+        result = await self._db.execute(
+            update(Order)
+            .where(Order.id == order.id)
+            .where(Order.trading_mode == self._mode)
+            .where(Order.status == str(order.status))
+            .where(Order.filled_quantity == order.filled_quantity)
+            .values(
+                status=str(status),
+                filled_quantity=filled_quantity,
+                avg_fill_price=avg_fill_price,
+                updated_at=func.now(),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        await self._db.commit()
+        await self._db.refresh(order)
+        return result.rowcount == 1
 
     async def add(self, order: Order) -> Order:
         self._db.add(order)

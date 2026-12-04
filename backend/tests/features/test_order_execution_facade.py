@@ -23,6 +23,8 @@ from app.features.trading.ports import OrderRepository, PositionRepository
 class InMemoryOrderRepository(OrderRepository):
     def __init__(self) -> None:
         self._orders_by_client_id: dict[str, Order] = {}
+        # DB에 커밋된 (status, filled_quantity) — 같은 행을 따로 읽은 객체들 사이의 경합을 흉내 낸다.
+        self._committed: dict[str, tuple[str, float]] = {}
         self._next_id = 1
 
     async def list_recent(self, limit: int = 50) -> list[Order]:
@@ -47,14 +49,31 @@ class InMemoryOrderRepository(OrderRepository):
             if order.symbol == symbol and order.side == "buy" and OrderStatus(order.status) in non_final
         )
 
+    async def record_fill_progress(
+        self, order: Order, *, status: str, filled_quantity: float, avg_fill_price: float | None
+    ) -> bool:
+        committed = self._committed[order.client_order_id]
+        claimed = committed == (str(order.status), order.filled_quantity or 0.0)
+        if claimed:
+            self._committed[order.client_order_id] = (str(status), filled_quantity)
+            stored = self._orders_by_client_id[order.client_order_id]
+            stored.status, stored.filled_quantity, stored.avg_fill_price = status, filled_quantity, avg_fill_price
+        # refresh: 호출부의 객체를 커밋된 최신 값으로 맞춘다.
+        order.status, order.filled_quantity = self._committed[order.client_order_id]
+        if claimed:
+            order.avg_fill_price = avg_fill_price
+        return claimed
+
     async def add(self, order: Order) -> Order:
         order.id = self._next_id
         self._next_id += 1
         self._orders_by_client_id[order.client_order_id] = order
+        self._committed[order.client_order_id] = (str(order.status), order.filled_quantity or 0.0)
         return order
 
     async def update(self, order: Order) -> Order:
         self._orders_by_client_id[order.client_order_id] = order
+        self._committed[order.client_order_id] = (str(order.status), order.filled_quantity or 0.0)
         return order
 
 
@@ -548,3 +567,56 @@ async def test_unknown_order_counts_toward_position_limit(orders, positions, kil
             client_order_id="cid-next",
         )
     assert ok_broker.calls == []
+
+
+def _detached_copy(order: Order) -> Order:
+    """다른 워커 프로세스가 같은 주문 행을 따로 읽어 온 상황을 흉내 낸다 (같은 행, 다른 객체)."""
+    return Order(
+        id=order.id,
+        client_order_id=order.client_order_id,
+        broker_order_id=order.broker_order_id,
+        strategy_id=order.strategy_id,
+        asset_class=order.asset_class,
+        symbol=order.symbol,
+        side=order.side,
+        order_type=order.order_type,
+        quantity=order.quantity,
+        price=order.price,
+        status=order.status,
+        filled_quantity=order.filled_quantity,
+        avg_fill_price=order.avg_fill_price,
+        trading_mode=order.trading_mode,
+    )
+
+
+async def test_overlapping_polls_apply_the_same_fill_only_once(orders, positions, kill_switch):
+    """M3: 폴링 두 개가 같은 주문의 이전 filled_quantity(0)를 읽은 뒤 둘 다 10주 체결을 확인해도,
+    포지션에는 10주만 반영돼야 한다 (먼저 갱신한 쪽만 반영, 나머지는 건너뜀)."""
+    guard = RiskGuard(kill_switch=kill_switch)
+    facade = OrderExecutionFacade(
+        orders=orders, positions=positions, risk_guard=guard,
+        broker=FakeBroker(OrderResult(broker_order_id="b1", status="accepted")),
+    )
+    order = await facade.submit_order(
+        symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10,
+        client_order_id="cid-race",
+    )
+    seen_by_task_a = _detached_copy(order)
+    seen_by_task_b = _detached_copy(order)
+
+    def poller() -> OrderExecutionFacade:
+        return OrderExecutionFacade(
+            orders=orders, positions=positions, risk_guard=guard,
+            broker=FakeBroker(
+                OrderResult(broker_order_id="b1", status="accepted"),
+                fill_status_results=[
+                    OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=70_000)
+                ],
+            ),
+        )
+
+    await poller().poll_and_apply_fill(seen_by_task_a)
+    await poller().poll_and_apply_fill(seen_by_task_b)
+
+    position = await positions.get_by_symbol("005930")
+    assert position.quantity == 10  # 수정 전: 20 (같은 체결을 두 번 반영)
