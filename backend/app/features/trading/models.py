@@ -14,6 +14,9 @@ class OrderStatus(StrEnum):
     PARTIALLY_FILLED = "partially_filled"
     REJECTED = "rejected"
     CANCELLED = "cancelled"
+    # 브로커에 주문을 보냈지만 접수 여부를 알 수 없음 (응답 대기 중 타임아웃 등).
+    # 사람이 증권사 주문 내역을 확인해 정리하기 전까지 최종 상태로 보지 않는다.
+    UNKNOWN = "unknown"
 
 
 class Order(Base):

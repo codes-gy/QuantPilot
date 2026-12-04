@@ -11,7 +11,7 @@ QUANTPILOT_TEST_DATABASE_URL(비어 있는 테스트 전용 DB)이 있을 때만
 import os
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -183,3 +183,20 @@ async def test_open_orders_and_pending_polling_are_separated_by_mode(session):
     assert await paper.open_buy_quantity("005930") == 10
     assert await live.open_buy_quantity("005930") == 0
     assert [o.client_order_id for o in await live.list_recent()] == []
+
+
+async def test_has_open_order_never_ignores_old_pending_or_unknown_orders(session):
+    """브로커 주문번호 없이 남은 PENDING/UNKNOWN 주문은 실제로 접수됐을 수 있다 — 시간이
+    지나도 같은 종목 신규 주문을 막아야 한다 (사람이 확인 후 상태를 정리한다)."""
+    repo = SqlAlchemyOrderRepository(session, trading_mode="live")
+    an_hour_ago = datetime.utcnow() - timedelta(hours=1)
+    await repo.add(_order("cid-old-pending", "live", status=OrderStatus.PENDING, broker_order_id=None,
+                          created_at=an_hour_ago))
+    assert await repo.has_open_order("005930") is True
+
+    order = await repo.get_by_client_order_id("cid-old-pending")
+    order.status = OrderStatus.UNKNOWN
+    await repo.update(order)
+    assert await repo.has_open_order("005930") is True
+    assert await repo.list_pending() == []  # 주문번호가 없으니 체결 폴링 대상은 아니다
+    assert await repo.open_buy_quantity("005930") == 10

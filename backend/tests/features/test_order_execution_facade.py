@@ -7,7 +7,12 @@ kill switch가 브로커 호출 *전에* 반드시 걸러지는지를 중점적�
 
 import pytest
 
-from app.core.exceptions import KillSwitchEngagedError, RiskLimitExceededError
+from app.core.exceptions import (
+    BrokerAPIError,
+    BrokerOrderStateUnknownError,
+    KillSwitchEngagedError,
+    RiskLimitExceededError,
+)
 from app.features.broker.base import AssetClass, Balance, BrokerAdapter, OrderRequest, OrderResult
 from app.features.risk.guard import RiskGuard
 from app.features.trading.facade import OrderExecutionFacade
@@ -35,7 +40,7 @@ class InMemoryOrderRepository(OrderRepository):
         ]
 
     async def open_buy_quantity(self, symbol: str) -> float:
-        non_final = {OrderStatus.PENDING, OrderStatus.ACCEPTED, OrderStatus.PARTIALLY_FILLED}
+        non_final = {OrderStatus.PENDING, OrderStatus.ACCEPTED, OrderStatus.PARTIALLY_FILLED, OrderStatus.UNKNOWN}
         return sum(
             order.quantity - (order.filled_quantity or 0.0)
             for order in self._orders_by_client_id.values()
@@ -80,6 +85,8 @@ class FakeBroker(BrokerAdapter):
 
     async def place_order(self, order: OrderRequest) -> OrderResult:
         self.calls.append(order)
+        if isinstance(self._result, Exception):
+            raise self._result
         return self._result
 
     async def cancel_order(self, broker_order_id: str) -> OrderResult:
@@ -447,3 +454,84 @@ async def test_sell_without_position_is_refused_before_broker(orders, positions,
         await facade.submit_order(symbol="005930", side="sell", asset_class="kr_stock", quantity=1)
 
     assert broker.calls == []
+
+
+# --- 브로커 호출 결과를 알 수 없을 때 (H4) ---
+
+
+async def _submit_buy(facade, cid="cid-x"):
+    return await facade.submit_order(
+        symbol="005930", side="buy", asset_class="kr_stock", quantity=1, max_position_size=10, client_order_id=cid
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [BrokerOrderStateUnknownError("read timeout"), RuntimeError("unexpected adapter bug")],
+)
+async def test_unknown_broker_outcome_marks_order_unknown_and_is_never_resent(orders, positions, kill_switch, error):
+    guard = RiskGuard(kill_switch=kill_switch)
+    broker = FakeBroker(error)
+    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+
+    with pytest.raises(BrokerOrderStateUnknownError):
+        await _submit_buy(facade, "cid-unknown")
+
+    order = await orders.get_by_client_order_id("cid-unknown")
+    assert order.status == OrderStatus.UNKNOWN
+    assert order.broker_order_id is None
+
+    # Celery 재시도나 같은 키로 다시 들어와도 브로커로 다시 보내지 않는다
+    again = await _submit_buy(facade, "cid-unknown")
+    assert again.status == OrderStatus.UNKNOWN
+    assert len(broker.calls) == 1
+
+
+async def test_definite_broker_failure_marks_order_rejected(orders, positions, kill_switch):
+    guard = RiskGuard(kill_switch=kill_switch)
+    broker = FakeBroker(BrokerAPIError("connect error"))
+    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+
+    with pytest.raises(BrokerAPIError):
+        await _submit_buy(facade, "cid-rejected")
+
+    assert (await orders.get_by_client_order_id("cid-rejected")).status == OrderStatus.REJECTED
+
+
+async def test_existing_pending_order_is_not_resent(orders, positions, kill_switch):
+    """PENDING인데 결과가 없는 주문은 이전 시도가 브로커 호출 도중 죽은 것일 수 있다 — 재전송 금지."""
+    guard = RiskGuard(kill_switch=kill_switch)
+    await orders.add(
+        Order(
+            client_order_id="cid-crashed", asset_class="kr_stock", symbol="005930", side="buy",
+            order_type="market", quantity=1, status=OrderStatus.PENDING, filled_quantity=0.0, trading_mode="paper",
+        )
+    )
+    broker = FakeBroker(OrderResult(broker_order_id="b1", status="accepted"))
+    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+
+    order = await _submit_buy(facade, "cid-crashed")
+
+    assert order.status == OrderStatus.PENDING
+    assert broker.calls == []
+
+
+async def test_unknown_order_counts_toward_position_limit(orders, positions, kill_switch):
+    guard = RiskGuard(kill_switch=kill_switch)
+    facade = OrderExecutionFacade(
+        orders=orders, positions=positions, risk_guard=guard, broker=FakeBroker(BrokerOrderStateUnknownError("t"))
+    )
+    with pytest.raises(BrokerOrderStateUnknownError):
+        await facade.submit_order(
+            symbol="005930", side="buy", asset_class="kr_stock", quantity=10, max_position_size=10,
+            client_order_id="cid-u",
+        )
+
+    ok_broker = FakeBroker(OrderResult(broker_order_id="b2", status="accepted"))
+    facade2 = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=ok_broker)
+    with pytest.raises(RiskLimitExceededError):
+        await facade2.submit_order(
+            symbol="005930", side="buy", asset_class="kr_stock", quantity=1, max_position_size=10,
+            client_order_id="cid-next",
+        )
+    assert ok_broker.calls == []

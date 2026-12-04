@@ -1,4 +1,4 @@
-enum OrderStatus { pending, accepted, filled, partiallyFilled, rejected, cancelled }
+enum OrderStatus { pending, accepted, filled, partiallyFilled, rejected, cancelled, unknown }
 
 OrderStatus _orderStatusFromJson(String value) {
   switch (value) {
@@ -14,6 +14,8 @@ OrderStatus _orderStatusFromJson(String value) {
       return OrderStatus.rejected;
     case 'cancelled':
       return OrderStatus.cancelled;
+    case 'unknown': // 브로커 접수 여부를 알 수 없음 — 증권사 주문 내역 확인 필요
+      return OrderStatus.unknown;
     default:
       throw ArgumentError('unknown order status: $value');
   }

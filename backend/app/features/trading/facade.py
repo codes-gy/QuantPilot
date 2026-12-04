@@ -10,7 +10,7 @@ trading/tasks.py의 Celery task는 이 파사드 하나만 호출한다 — 리�
 
 import uuid
 
-from app.core.exceptions import RiskLimitExceededError
+from app.core.exceptions import BrokerAPIError, BrokerOrderStateUnknownError, RiskLimitExceededError
 from app.core.logging import get_logger
 from app.features.broker.base import BrokerAdapter, OrderRequest
 from app.features.risk.guard import RiskGuard
@@ -59,10 +59,17 @@ class OrderExecutionFacade:
         """
         client_order_id = client_order_id or str(uuid.uuid4())
 
-        # 1. 멱등성 체크 — 재시도로 같은 client_order_id가 다시 들어오면 새로 만들지 않는다.
+        # 1. 멱등성 체크 — 같은 client_order_id가 다시 들어오면 브로커로 다시 보내지 않는다.
+        #    PENDING으로 남은 주문도 마찬가지다: 이전 시도가 브로커 호출 도중 죽었다면 실제로는
+        #    접수됐을 수 있으므로, 재전송 대신 그대로 돌려주고 사람이 확인하게 한다.
         existing = await self._orders.get_by_client_order_id(client_order_id)
-        if existing is not None and existing.status != OrderStatus.PENDING:
-            logger.info("order already processed, skipping resubmission: %s", client_order_id)
+        if existing is not None:
+            if existing.status in (OrderStatus.PENDING, OrderStatus.UNKNOWN):
+                logger.warning(
+                    "order %s is %s with unknown broker outcome; not resending", client_order_id, existing.status
+                )
+            else:
+                logger.info("order already processed, skipping resubmission: %s", client_order_id)
             return existing
 
         # 2. 리스크 재확인 — kill switch는 신호 평가 시점과 실행 시점 사이에 바뀔 수 있어
@@ -71,14 +78,13 @@ class OrderExecutionFacade:
         await self._risk_guard.assert_can_trade()
 
         # 2-1. 포지션 한도/보유 수량 재확인 — 신호 평가 시점의 판단을 믿지 않고, 주문 직전에
-        #      DB의 보유 수량과 미체결 매수 수량으로 다시 계산한다. 새 주문에만 적용한다.
-        if existing is None:
-            await self._assert_position_limits(
-                symbol=symbol, side=side, quantity=quantity, max_position_size=max_position_size
-            )
+        #      DB의 보유 수량과 미체결 매수 수량으로 다시 계산한다.
+        await self._assert_position_limits(
+            symbol=symbol, side=side, quantity=quantity, max_position_size=max_position_size
+        )
 
         # 3. 주문 레코드 선기록 (status=pending) — 브로커 호출 전에 먼저 남겨야 감사 추적이 된다.
-        order = existing or Order(
+        order = Order(
             client_order_id=client_order_id,
             strategy_id=strategy_id,
             asset_class=asset_class,
@@ -90,20 +96,33 @@ class OrderExecutionFacade:
             status=OrderStatus.PENDING,
             trading_mode=trading_mode,
         )
-        if existing is None:
-            order = await self._orders.add(order)
+        order = await self._orders.add(order)
 
-        # 4. 브로커 제출 (BrokerAPIError는 여기서 그대로 전파돼 Celery 재시도를 유도한다)
-        result = await self._broker.place_order(
-            OrderRequest(
-                symbol=symbol,
-                side=side,
-                order_type=order_type,
-                quantity=quantity,
-                price=price,
-                client_order_id=client_order_id,
+        # 4. 브로커 제출. 실패하면 주문을 최종 상태로 남기고 예외를 그대로 올린다 (재전송 없음).
+        #    - 확실히 접수되지 않음(BrokerAPIError, 어댑터의 사전 검증 거부) -> REJECTED
+        #    - 접수 여부를 모름(BrokerOrderStateUnknownError, 예상 못 한 예외) -> UNKNOWN
+        #      UNKNOWN 주문은 has_open_order에 계속 잡혀 같은 종목 신규 주문을 막는다.
+        try:
+            result = await self._broker.place_order(
+                OrderRequest(
+                    symbol=symbol,
+                    side=side,
+                    order_type=order_type,
+                    quantity=quantity,
+                    price=price,
+                    client_order_id=client_order_id,
+                )
             )
-        )
+        except BrokerOrderStateUnknownError:
+            await self._mark_unknown(order)
+            raise
+        except (BrokerAPIError, RiskLimitExceededError):
+            order.status = OrderStatus.REJECTED
+            await self._orders.update(order)
+            raise
+        except Exception as exc:
+            await self._mark_unknown(order)
+            raise BrokerOrderStateUnknownError(f"unexpected error while placing order: {exc!r}") from exc
 
         # 5. 결과 반영
         order.broker_order_id = result.broker_order_id
@@ -117,6 +136,15 @@ class OrderExecutionFacade:
             await self._settle_fill(order, filled_quantity=result.filled_quantity, fill_price=result.avg_fill_price)
 
         return order
+
+    async def _mark_unknown(self, order: Order) -> None:
+        order.status = OrderStatus.UNKNOWN
+        await self._orders.update(order)
+        logger.error(
+            "order %s (%s %s %s) outcome UNKNOWN at broker — check the broker's order history and "
+            "resolve it manually; new orders for this symbol stay blocked until then",
+            order.client_order_id, order.symbol, order.side, order.quantity,
+        )
 
     async def _assert_position_limits(
         self, *, symbol: str, side: str, quantity: float, max_position_size: float | None

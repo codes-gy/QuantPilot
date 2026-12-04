@@ -14,6 +14,14 @@ class BrokerAPIError(QuantPilotError):
     """증권사 API 호출 실패 (인증, 레이트리밋, 주문 거부 등)."""
 
 
+class BrokerOrderStateUnknownError(QuantPilotError):
+    """주문 요청이 브로커에 닿았는지(접수됐는지) 알 수 없음 — 응답 대기 중 타임아웃 등.
+
+    BrokerAPIError(확실히 접수되지 않음)와 일부러 상속 관계를 두지 않는다: 이 오류 뒤에
+    같은 주문을 다시 보내면 중복 주문이 될 수 있으므로 재시도 대상이 되면 안 된다.
+    """
+
+
 class SymbolNotFoundError(QuantPilotError):
     """증권사/거래소에 없는 종목코드."""
 
