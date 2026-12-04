@@ -10,6 +10,7 @@ trading/tasks.py의 Celery task는 이 파사드 하나만 호출한다 — 리�
 
 import uuid
 
+from app.core.exceptions import RiskLimitExceededError
 from app.core.logging import get_logger
 from app.features.broker.base import BrokerAdapter, OrderRequest
 from app.features.risk.guard import RiskGuard
@@ -44,6 +45,7 @@ class OrderExecutionFacade:
         client_order_id: str | None = None,
         strategy_id: int | None = None,
         trading_mode: str = "paper",
+        max_position_size: float | None = None,
     ) -> Order:
         """신호 발생 -> 리스크 재확인 -> 주문 기록 -> 브로커 제출 -> 결과 반영까지 전 과정을 담당.
 
@@ -51,6 +53,9 @@ class OrderExecutionFacade:
         넘기는 것을 권장한다 — Celery 재시도 시에도 동일 키를 유지해야 브로커 측
         중복 주문을 막을 수 있기 때문이다. 넘기지 않으면 이 호출 한정으로 새로 발급한다
         (재시도 없는 단발성 호출에서만 안전).
+
+        max_position_size는 매수 주문에 필수다 — 값이 없으면 한도를 확인할 수 없으므로
+        매수를 거부한다 (실패 시 주문하지 않는 쪽을 택한다).
         """
         client_order_id = client_order_id or str(uuid.uuid4())
 
@@ -64,6 +69,13 @@ class OrderExecutionFacade:
         #    반드시 여기서 다시 체크한다 (KillSwitchEngagedError/RiskLimitExceededError는
         #    재시도 대상이 아니므로 호출부에서 autoretry_for에 포함시키지 않는다).
         await self._risk_guard.assert_can_trade()
+
+        # 2-1. 포지션 한도/보유 수량 재확인 — 신호 평가 시점의 판단을 믿지 않고, 주문 직전에
+        #      DB의 보유 수량과 미체결 매수 수량으로 다시 계산한다. 새 주문에만 적용한다.
+        if existing is None:
+            await self._assert_position_limits(
+                symbol=symbol, side=side, quantity=quantity, max_position_size=max_position_size
+            )
 
         # 3. 주문 레코드 선기록 (status=pending) — 브로커 호출 전에 먼저 남겨야 감사 추적이 된다.
         order = existing or Order(
@@ -105,6 +117,26 @@ class OrderExecutionFacade:
             await self._settle_fill(order, filled_quantity=result.filled_quantity, fill_price=result.avg_fill_price)
 
         return order
+
+    async def _assert_position_limits(
+        self, *, symbol: str, side: str, quantity: float, max_position_size: float | None
+    ) -> None:
+        if quantity <= 0:
+            raise RiskLimitExceededError(f"{symbol} order quantity must be positive: {quantity}")
+
+        position = await self._positions.get_by_symbol(symbol)
+        held = position.quantity if position is not None else 0.0
+
+        if side == "buy":
+            if max_position_size is None:
+                raise RiskLimitExceededError(
+                    f"{symbol} buy refused: max position size unknown (strategy not found or not active)"
+                )
+            open_buys = await self._orders.open_buy_quantity(symbol)
+            await self._risk_guard.check_position_size(held + open_buys + quantity, max_position_size)
+        elif quantity > held:
+            # 보유 수량보다 많이 팔면 공매도가 되거나 브로커가 거부한다 — 내보내지 않는다.
+            raise RiskLimitExceededError(f"{symbol} sell quantity {quantity} exceeds held quantity {held}")
 
     async def apply_broker_fill_update(
         self,

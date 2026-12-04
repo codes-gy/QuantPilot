@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.features.trading.models import Order, OrderStatus, Position
@@ -57,6 +57,15 @@ class SqlAlchemyOrderRepository(OrderRepository):
             .limit(1)
         )
         return result.first() is not None
+
+    async def open_buy_quantity(self, symbol: str) -> float:
+        result = await self._db.execute(
+            select(func.coalesce(func.sum(Order.quantity - Order.filled_quantity), 0.0))
+            .where(Order.symbol == symbol)
+            .where(Order.side == "buy")
+            .where(Order.status.in_([s.value for s in _NON_FINAL_STATUSES]))
+        )
+        return float(result.scalar_one())
 
     async def add(self, order: Order) -> Order:
         self._db.add(order)

@@ -22,6 +22,13 @@ class OrderRepository(ABC):
         ...
 
     @abstractmethod
+    async def open_buy_quantity(self, symbol: str) -> float:
+        """해당 종목의 최종 상태가 아닌 매수 주문 중 아직 체결되지 않은 수량 합계.
+        주문 직전 포지션 한도 재확인(OrderExecutionFacade)이 보유 수량에 더해 계산한다.
+        """
+        ...
+
+    @abstractmethod
     async def add(self, order: Order) -> Order: ...
 
     @abstractmethod

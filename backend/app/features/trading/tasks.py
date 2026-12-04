@@ -20,6 +20,8 @@ from app.features.notification.factory import get_notification_service
 from app.features.risk.guard import RiskGuard
 from app.features.risk.redis_repository import RedisDailyPnlRepository, RedisKillSwitchRepository
 from app.features.risk.repository import SqlAlchemyKillSwitchAuditLogRepository
+from app.features.strategy.models import StrategyStatus
+from app.features.strategy.repository import SqlAlchemyStrategyRepository
 from app.features.trading.facade import OrderExecutionFacade
 from app.features.trading.repository import SqlAlchemyOrderRepository, SqlAlchemyPositionRepository
 
@@ -39,6 +41,15 @@ async def _submit_order(
 ) -> str:
     settings = get_settings()
     async with AsyncSessionLocal() as db:
+        # 포지션 한도는 신호 시점이 아니라 실행 시점의 전략 설정으로 다시 확인한다.
+        # 전략이 없거나 그 사이 일시정지됐으면 한도를 None으로 넘겨 매수를 거부하게 한다
+        # (매도는 한도와 무관하게 보유 수량 이내에서만 허용된다).
+        strategy = await SqlAlchemyStrategyRepository(db).get(strategy_id) if strategy_id is not None else None
+        max_position_size = (
+            strategy.max_position_size
+            if strategy is not None and strategy.status == StrategyStatus.ACTIVE
+            else None
+        )
         facade = OrderExecutionFacade(
             orders=SqlAlchemyOrderRepository(db),
             positions=SqlAlchemyPositionRepository(db),
@@ -61,6 +72,7 @@ async def _submit_order(
             client_order_id=client_order_id,
             strategy_id=strategy_id,
             trading_mode=settings.trading_mode.value,
+            max_position_size=max_position_size,
         )
         return order.client_order_id
 
