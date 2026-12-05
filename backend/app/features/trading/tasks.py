@@ -156,22 +156,23 @@ async def _poll_pending_order_fills() -> int:
                 )
             return facades[asset_class]
 
-        pending_orders = await orders_repo.list_pending()
-        for order in pending_orders:
+        # 주문 객체가 아니라 키만 들고 돈다. 아래에서 rollback하면 세션의 모든 객체가 만료돼서,
+        # 미리 읽어 둔 다음 주문의 속성을 읽는 순간 비동기 지연 로딩 오류(MissingGreenlet)로 루프가 멈춘다.
+        pending_ids = [order.client_order_id for order in await orders_repo.list_pending()]
+        for client_order_id in pending_ids:
             checked += 1
             try:
+                order = await orders_repo.get_by_client_order_id(client_order_id)
+                if order is None:
+                    continue
                 await facade_for(order.asset_class).poll_and_apply_fill(order)
             except BrokerAPIError:
-                logger.warning(
-                    "failed to poll fill status for order %s, will retry next cycle", order.client_order_id
-                )
+                logger.warning("failed to poll fill status for order %s, will retry next cycle", client_order_id)
                 continue
             except Exception:
                 # 체결 조회는 읽기 전용이라 다음 주기에 다시 해도 안전하다. 한 주문의 예상 못 한 오류
                 # (httpx 연결 끊김 등)가 같은 주기의 나머지 주문 확인까지 막지 않게 한다.
-                logger.exception(
-                    "unexpected error while polling order %s, will retry next cycle", order.client_order_id
-                )
+                logger.exception("unexpected error while polling order %s, will retry next cycle", client_order_id)
                 await db.rollback()
                 continue
 
