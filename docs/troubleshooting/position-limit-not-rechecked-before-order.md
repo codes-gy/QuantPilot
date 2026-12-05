@@ -13,7 +13,7 @@ README는 "전략별 리스크 가드가 주문 제출 전 항상 재확인"한�
   - `backend/app/features/strategy/runner.py:94-97`: `check_position_size(strategy.max_position_size, strategy.max_position_size)` —
     같은 값끼리 비교해 항상 통과, 기존 보유 수량도 더하지 않음.
 - 재현: 보유 10주, 한도 10주인 상태에서 파사드로 1주 매수 / 보유 3주에서 5주 매도를 요청한다.
-- 대안 비교: 러너만 수정, 한도 불명 시 허용, 파사드에서 현재가 손절 재확인 — [ADR 0002](../adr/0002-refuse-buy-without-known-position-limit.md)
+- 대안 비교: 러너만 수정, 한도 불명 시 허용, 파사드에서 현재가 손절 재확인 — [ADR 0007](../adr/0007-refuse-buy-without-known-position-limit.md)
 - 선택: 워커(파사드)에서 DB 기준으로 `보유 + 미체결 매수 + 이번 수량 <= 한도` 확인, 한도를 모르면 매수 거부,
   보유 초과 매도 거부. 손절은 러너의 매 틱 평가로 두고 문서 표현을 고침.
 

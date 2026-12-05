@@ -14,7 +14,7 @@ README·ARCHITECTURE는 "모의/실전 완전 분리"라고 했지만, 분리된
   - `backend/app/features/strategy/runner.py:56-62,113`: 러너가 모드 구분 없는 포지션으로 매도 수량을 정함.
   - `backend/app/features/risk/redis_repository.py:26-29`: `daily_pnl:{날짜}` 키를 모드 공용으로 사용.
 - 재현: Postgres에 paper 포지션 100주와 paper 미체결 주문(주문번호 `P:1`)을 넣고, 실전 모드로 저장소를 조회한다.
-- 대안 비교: 모드별 DB 운영 규칙, 기존 행 무조건 paper, 주문 이력 추론, 선택 인자 — [ADR 0003](../adr/0003-separate-trading-data-by-mode.md)
+- 대안 비교: 모드별 DB 운영 규칙, 기존 행 무조건 paper, 주문 이력 추론, 선택 인자 — [ADR 0008](../adr/0008-separate-trading-data-by-mode.md)
 - 선택: `positions.trading_mode` + `(trading_mode, symbol)` 유일, 저장소 생성자에 모드 필수, Redis 키 분리.
   기존 포지션의 모드는 추측하지 않고, 모호하면 마이그레이션을 거부한다.
 

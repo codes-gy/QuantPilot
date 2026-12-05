@@ -16,7 +16,7 @@ strategy-runner, celery-beat, ingestor는 그대로 떴다. 운영 compose(`rest
   ```bash
   TRADING_MODE=live SECRET_KEY=change-me DATABASE_URL=... python -m app.features.strategy.runner
   ```
-- 대안 비교: pydantic 검증기, compose 기동 명령, 진입점별 호출 — [ADR 0001](../adr/0001-startup-guard-in-every-process.md)
+- 대안 비교: pydantic 검증기, compose 기동 명령, 진입점별 호출 — [ADR 0006](../adr/0006-startup-guard-in-every-process.md)
 - 선택: 진입점별 호출. `app/celery_app.py` 모듈 로드 시(worker, beat, runner가 거침) + runner `run()` + ingestor `main()`.
 
 ## 조치
