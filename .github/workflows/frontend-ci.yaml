@@ -27,11 +27,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # 버전을 고정한다. stable을 따라가면 새 릴리스(3.50.1)에서 코드 변경 없이 analyze가 깨졌다
+      # (package:flutter/material.dart 폐기 info 15건). 3.44.0(Dart 3.12.0)은 pubspec의 SDK 하한(^3.12.0)과
+      # 같아서, CI가 앱이 선언한 최소 버전으로 검사하게 된다. 올릴 때는 pubspec 하한과 함께 올린다.
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: "stable"
+          flutter-version: "3.44.0"
           cache: true
+
+      - name: Check toolchain matches pubspec
+        run: flutter --version && grep -E "^  sdk: \^3\.12\.0$" pubspec.yaml
 
       - name: Install dependencies
         run: flutter pub get
