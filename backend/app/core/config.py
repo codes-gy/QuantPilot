@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     # 아무 포트나 허용 — 외부에 배포할 때는 실제 웹 주소만 허용하도록 바꿀 것.
     cors_allow_origin_regex: str = r"https?://(localhost|127\.0\.0\.1)(:\d+)?"
 
+    # 시세 틱을 앱 WebSocket으로 보낼 때 종목당 최소 간격(초). 이 간격 안에 들어온 틱은 최신 것만 보낸다.
+    price_relay_interval_seconds: float = 0.5
+
     @property
     def is_live_trading(self) -> bool:
         return self.trading_mode is TradingMode.LIVE
