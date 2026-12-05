@@ -9,7 +9,7 @@
 |---|---|---|---|
 | #12 | `improve/high-findings-docs` → `main` | 실전 안전장치 H1~H4, 런북, ADR 0006~0009 | - |
 | #13 | `improve/phase2` → `improve/high-findings-docs` | paper 코인 시뮬레이션, 체결 폴링 중복 방지, KIS 주문 종료, 알림 릴레이 | #12 위에 쌓임 |
-| phase4 | `improve/phase4` → `improve/phase2` | 4차 과제(체결 반영 원자화, 시세 실시간, Flutter SDK, 관측성, 보안 자동화) | #13 위에 쌓임 |
+| #14 (phase4) | `improve/phase4` → `improve/phase2` | 4차 과제(체결 반영 원자화, 시세 실시간, Flutter SDK, 관측성, 보안 자동화) | #13 위에 쌓임 |
 | #10 | `chore/python-security-2026-11` → `main` | PyJWT 2.15.0, pytest 9.0.3, pytest-asyncio 1.3.0 | `backend/requirements.txt` |
 | #8 | `dependabot/pip/backend/pyjwt-2.15.0` → `main` | PyJWT 2.15.0 | #10에 포함됨 |
 | #9 | `dependabot/pip/backend/pytest-9.0.3` → `main` | pytest 9.0.3 (pytest-asyncio는 그대로) | #10에 포함됨 |
