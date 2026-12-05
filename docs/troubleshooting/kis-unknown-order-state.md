@@ -17,7 +17,7 @@ KIS 주문 요청이 응답 대기 중 타임아웃되면, 주문은 실제로 �
   - KIS order-cash 요청 본문에는 `client_order_id`를 실을 필드가 없음.
 - 재현: `httpx.MockTransport`로 KIS 응답 대신 `ReadTimeout`/502 HTML을 돌려주고 `place_order`를 호출한다. 같은 `client_order_id`로
   파사드를 두 번 호출해 브로커 호출 횟수를 센다.
-- 대안 비교: 모든 오류 재시도, 자동 대조, 10분 예외 유지 — [ADR 0004](../adr/0004-never-resend-unknown-orders.md)
+- 대안 비교: 모든 오류 재시도, 자동 대조, 10분 예외 유지 — [ADR 0009](../adr/0009-never-resend-unknown-orders.md)
 - 선택: 확실한 미접수(`BrokerAPIError`)와 접수 여부 불명(`BrokerOrderStateUnknownError`)을 나누고, 불명은 `unknown`으로 남겨
   재전송하지 않으며 같은 종목 신규 주문을 막는다. 자동 재시도 제거.
 

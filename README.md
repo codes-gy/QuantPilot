@@ -24,10 +24,10 @@
 
 | 문제 | 해결 | 결과 |
 |---|---|---|
-| live 모드 기동 검사가 API 프로세스에서만 돌고, 실제 주문을 내는 워커·러너는 검사 없이 기동 | 주문 경로 프로세스 진입점마다 같은 검사 ([ADR 0001](./docs/adr/0001-startup-guard-in-every-process.md)) | [기록](./docs/troubleshooting/live-startup-guard-only-in-api.md) |
-| 주문 직전에 포지션 한도·보유 수량을 다시 확인하지 않음 (러너 검사는 항상 통과) | 워커가 실행 시점 DB 기준으로 재확인, 한도를 모르면 매수 거부 ([ADR 0002](./docs/adr/0002-refuse-buy-without-known-position-limit.md)) | [기록](./docs/troubleshooting/position-limit-not-rechecked-before-order.md) |
-| 포지션·미체결 주문·일일 손익이 paper/live로 나뉘지 않음 | `positions.trading_mode` + 모드 필수 저장소, 기존 데이터는 추측하지 않는 마이그레이션 ([ADR 0003](./docs/adr/0003-separate-trading-data-by-mode.md)) | [기록](./docs/troubleshooting/paper-live-data-mixed.md) |
-| KIS 네트워크 오류 시 접수 여부를 모르는 주문이 남고 다시 주문될 수 있음 | 결과 불명 주문은 `unknown`으로 남기고 재전송·자동 재시도 금지 ([ADR 0004](./docs/adr/0004-never-resend-unknown-orders.md)) | [기록](./docs/troubleshooting/kis-unknown-order-state.md) |
+| live 모드 기동 검사가 API 프로세스에서만 돌고, 실제 주문을 내는 워커·러너는 검사 없이 기동 | 주문 경로 프로세스 진입점마다 같은 검사 ([ADR 0006](./docs/adr/0006-startup-guard-in-every-process.md)) | [기록](./docs/troubleshooting/live-startup-guard-only-in-api.md) |
+| 주문 직전에 포지션 한도·보유 수량을 다시 확인하지 않음 (러너 검사는 항상 통과) | 워커가 실행 시점 DB 기준으로 재확인, 한도를 모르면 매수 거부 ([ADR 0007](./docs/adr/0007-refuse-buy-without-known-position-limit.md)) | [기록](./docs/troubleshooting/position-limit-not-rechecked-before-order.md) |
+| 포지션·미체결 주문·일일 손익이 paper/live로 나뉘지 않음 | `positions.trading_mode` + 모드 필수 저장소, 기존 데이터는 추측하지 않는 마이그레이션 ([ADR 0008](./docs/adr/0008-separate-trading-data-by-mode.md)) | [기록](./docs/troubleshooting/paper-live-data-mixed.md) |
+| KIS 네트워크 오류 시 접수 여부를 모르는 주문이 남고 다시 주문될 수 있음 | 결과 불명 주문은 `unknown`으로 남기고 재전송·자동 재시도 금지 ([ADR 0009](./docs/adr/0009-never-resend-unknown-orders.md)) | [기록](./docs/troubleshooting/kis-unknown-order-state.md) |
 
 ## 특징
 
