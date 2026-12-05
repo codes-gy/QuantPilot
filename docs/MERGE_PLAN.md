@@ -96,3 +96,13 @@ phase4에서 추가되는 설정은 phase4 브랜치의 이 문서 아래쪽에 
 | phase4 merge 후 | `.github/dependabot.yml`은 #7과 같은 내용이라 둘 중 무엇을 먼저 merge해도 충돌하지 않아요. #7은 닫아도 돼요 | - |
 | phase4 merge 후 | 프론트엔드 CI는 Flutter 3.44.0 고정. #6의 3.47.9 고정과 겹치면 하나만 남기고, 3.47 이상으로 올리려면 `material_ui` 이전이 먼저 필요 | troubleshooting/flutter-sdk-constraint-vs-toolchain.md |
 | 저장소 설정 | secret scanning, push protection, private vulnerability reporting을 켰어요 (2026-12-05, `gh api`) | phase4 PR 본문 |
+
+### phase4 시험 결과
+
+| 단계 (main에서 차례로 merge) | 충돌 | 테스트 |
+|---|---|---|
+| #10 → #7 → #12 → #13 → phase4 | 없음 | pytest 9.0.3 / pytest-asyncio 1.3.0 / PyJWT 2.15.0 venv, Docker Postgres 16 + Redis 7: **217 passed** |
+| 위 + #6 | 17개 파일 (위 16개 + `.github/workflows/frontend-ci.yaml`) | - |
+
+`frontend-ci.yaml` 충돌은 Flutter 버전 고정(phase4 3.44.0 / #6 3.47.9)이 겹친 것이에요. 저장소 코드는 3.47 이상에서
+`material.dart` 폐기 경고로 analyze가 실패하므로, `material_ui`로 옮기기 전까지는 3.44.0을 남기는 게 안전해요.
