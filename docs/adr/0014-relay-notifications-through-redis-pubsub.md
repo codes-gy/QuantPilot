@@ -1,4 +1,4 @@
-# 0009. 알림은 Redis Pub/Sub으로 발행하고 API 프로세스가 앱 WebSocket으로 릴레이한다
+# 0014. 알림은 Redis Pub/Sub으로 발행하고 API 프로세스가 앱 WebSocket으로 릴레이한다
 
 - 상태: 제안됨 (PR 리뷰 대기)
 - 날짜: 2026-12-05

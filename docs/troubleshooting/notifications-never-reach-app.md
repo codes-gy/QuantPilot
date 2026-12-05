@@ -14,7 +14,7 @@
     재연결을 계속 반복
   - 주문 경로(`OrderExecutionFacade`)는 알림을 보내지 않음
 - 재현: FastAPI `TestClient`로 `/ws/live`(토큰 없음), `/ws/live?token=bad`에 연결해 close code 확인
-- 대안 비교: [ADR 0009](../adr/0009-relay-notifications-through-redis-pubsub.md)
+- 대안 비교: [ADR 0014](../adr/0014-relay-notifications-through-redis-pubsub.md)
 - 선택: 모든 프로세스는 Redis Pub/Sub으로 발행, API가 구독해 WebSocket으로 릴레이. 앱은 토큰을 붙여 연결.
 
 ## 조치

@@ -15,7 +15,7 @@
   - `ARCHITECTURE.md:76`: "리스크 가드의 시뮬레이션 체결 경로를 사용하도록 강제한다"
 - 재현: `TRADING_MODE=paper`에서 `get_broker_adapter(AssetClass.CRYPTO)`로 만든 브로커를 `OrderExecutionFacade`에 넣고
   `KRW-BTC` 0.001 매수를 제출한다.
-- 대안 비교: [ADR 0005](../adr/0005-simulate-paper-crypto-fills-from-price-cache.md)
+- 대안 비교: [ADR 0010](../adr/0010-simulate-paper-crypto-fills-from-price-cache.md)
 - 선택: 브로커 포트 뒤에 시뮬레이션 어댑터(`broker/upbit/paper.py`)를 두고 팩토리가 paper 모드에서 돌려준다. 체결가는 시세 캐시 최신가.
 
 ## 조치

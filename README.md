@@ -25,17 +25,17 @@
 
 | 문제 | 해결 | 결과 |
 |---|---|---|
-| live 모드 기동 검사가 API 프로세스에서만 돌고, 실제 주문을 내는 워커·러너는 검사 없이 기동 | 주문 경로 프로세스 진입점마다 같은 검사 ([ADR 0001](./docs/adr/0001-startup-guard-in-every-process.md)) | [기록](./docs/troubleshooting/live-startup-guard-only-in-api.md) |
-| 주문 직전에 포지션 한도·보유 수량을 다시 확인하지 않음 (러너 검사는 항상 통과) | 워커가 실행 시점 DB 기준으로 재확인, 한도를 모르면 매수 거부 ([ADR 0002](./docs/adr/0002-refuse-buy-without-known-position-limit.md)) | [기록](./docs/troubleshooting/position-limit-not-rechecked-before-order.md) |
-| 포지션·미체결 주문·일일 손익이 paper/live로 나뉘지 않음 | `positions.trading_mode` + 모드 필수 저장소, 기존 데이터는 추측하지 않는 마이그레이션 ([ADR 0003](./docs/adr/0003-separate-trading-data-by-mode.md)) | [기록](./docs/troubleshooting/paper-live-data-mixed.md) |
-| KIS 네트워크 오류 시 접수 여부를 모르는 주문이 남고 다시 주문될 수 있음 | 결과 불명 주문은 `unknown`으로 남기고 재전송·자동 재시도 금지 ([ADR 0004](./docs/adr/0004-never-resend-unknown-orders.md)) | [기록](./docs/troubleshooting/kis-unknown-order-state.md) |
-| paper 모드 코인 주문이 문서와 달리 시뮬레이션 체결 없이 매번 거부됨 | 시세 캐시 최신가로 체결을 흉내 내는 paper 전용 어댑터 ([ADR 0005](./docs/adr/0005-simulate-paper-crypto-fills-from-price-cache.md)) | `rejected` → `filled`, [기록](./docs/troubleshooting/paper-crypto-orders-always-rejected.md) |
-| 체결 확인 폴링이 겹치면 같은 체결이 두 번 반영됨 | Redis 단일 실행 락 + 주문 행 조건부 UPDATE ([ADR 0007](./docs/adr/0007-single-flight-fill-poll-with-conditional-update.md)) | Postgres 동시 실행에서 실현손익 2배 → 1배, [기록](./docs/troubleshooting/overlapping-fill-polls-double-count.md) |
-| KIS 거부·취소·당일 만료 주문이 `accepted`로 남아 그 종목 매매가 계속 막힘 | 주문 날짜로 조회, 거부·취소·지난 거래일 잔량을 최종 상태로 ([ADR 0008](./docs/adr/0008-close-kis-orders-by-order-date.md)) | [기록](./docs/troubleshooting/kis-closed-orders-block-symbol.md) |
-| 같은 종목을 감시하는 전략들이 포지션 하나를 함께 씀 | 종목당 활성 전략 1개 (켜기 409 + 러너 방어) ([ADR 0006](./docs/adr/0006-one-active-strategy-per-symbol.md)) | [기록](./docs/troubleshooting/strategies-share-one-position.md) |
+| live 모드 기동 검사가 API 프로세스에서만 돌고, 실제 주문을 내는 워커·러너는 검사 없이 기동 | 주문 경로 프로세스 진입점마다 같은 검사 ([ADR 0006](./docs/adr/0006-startup-guard-in-every-process.md)) | [기록](./docs/troubleshooting/live-startup-guard-only-in-api.md) |
+| 주문 직전에 포지션 한도·보유 수량을 다시 확인하지 않음 (러너 검사는 항상 통과) | 워커가 실행 시점 DB 기준으로 재확인, 한도를 모르면 매수 거부 ([ADR 0007](./docs/adr/0007-refuse-buy-without-known-position-limit.md)) | [기록](./docs/troubleshooting/position-limit-not-rechecked-before-order.md) |
+| 포지션·미체결 주문·일일 손익이 paper/live로 나뉘지 않음 | `positions.trading_mode` + 모드 필수 저장소, 기존 데이터는 추측하지 않는 마이그레이션 ([ADR 0008](./docs/adr/0008-separate-trading-data-by-mode.md)) | [기록](./docs/troubleshooting/paper-live-data-mixed.md) |
+| KIS 네트워크 오류 시 접수 여부를 모르는 주문이 남고 다시 주문될 수 있음 | 결과 불명 주문은 `unknown`으로 남기고 재전송·자동 재시도 금지 ([ADR 0009](./docs/adr/0009-never-resend-unknown-orders.md)) | [기록](./docs/troubleshooting/kis-unknown-order-state.md) |
+| paper 모드 코인 주문이 문서와 달리 시뮬레이션 체결 없이 매번 거부됨 | 시세 캐시 최신가로 체결을 흉내 내는 paper 전용 어댑터 ([ADR 0010](./docs/adr/0010-simulate-paper-crypto-fills-from-price-cache.md)) | `rejected` → `filled`, [기록](./docs/troubleshooting/paper-crypto-orders-always-rejected.md) |
+| 체결 확인 폴링이 겹치면 같은 체결이 두 번 반영됨 | Redis 단일 실행 락 + 주문 행 조건부 UPDATE ([ADR 0012](./docs/adr/0012-single-flight-fill-poll-with-conditional-update.md)) | Postgres 동시 실행에서 실현손익 2배 → 1배, [기록](./docs/troubleshooting/overlapping-fill-polls-double-count.md) |
+| KIS 거부·취소·당일 만료 주문이 `accepted`로 남아 그 종목 매매가 계속 막힘 | 주문 날짜로 조회, 거부·취소·지난 거래일 잔량을 최종 상태로 ([ADR 0013](./docs/adr/0013-close-kis-orders-by-order-date.md)) | [기록](./docs/troubleshooting/kis-closed-orders-block-symbol.md) |
+| 같은 종목을 감시하는 전략들이 포지션 하나를 함께 씀 | 종목당 활성 전략 1개 (켜기 409 + 러너 방어) ([ADR 0011](./docs/adr/0011-one-active-strategy-per-symbol.md)) | [기록](./docs/troubleshooting/strategies-share-one-position.md) |
 | 전략 러너의 핵심 판단에 테스트가 없음 | DB·Celery 없이 판단만 검증하는 단위 테스트 12개 | [기록](./docs/troubleshooting/strategy-runner-untested.md) |
 | KIS 자격증명을 factory 밖에서 고르고 paper 모드에서도 실전 토큰 발급 | `factory.kis_credentials()` 한 곳에서만 선택, 토큰 갱신은 현재 모드만 | [기록](./docs/troubleshooting/kis-credentials-chosen-outside-factory.md) |
-| 워커에서 생긴 알림이 앱에 닿지 않고, 앱은 토큰 없이 `/ws/live`에 연결해 항상 거부됨 | Redis Pub/Sub 발행 + API 릴레이, 앱은 토큰을 붙여 연결 ([ADR 0009](./docs/adr/0009-relay-notifications-through-redis-pubsub.md)) | [기록](./docs/troubleshooting/notifications-never-reach-app.md) |
+| 워커에서 생긴 알림이 앱에 닿지 않고, 앱은 토큰 없이 `/ws/live`에 연결해 항상 거부됨 | Redis Pub/Sub 발행 + API 릴레이, 앱은 토큰을 붙여 연결 ([ADR 0014](./docs/adr/0014-relay-notifications-through-redis-pubsub.md)) | [기록](./docs/troubleshooting/notifications-never-reach-app.md) |
 | 장애 상황(네트워크 오류, 워커 재시작, 폴링 중복)을 묶어 확인하는 테스트가 없음 | 주문 경로 전체를 도는 시나리오 테스트 7개 (작성 중 폴링 루프 버그 1건 수정) | [기록](./docs/troubleshooting/failure-scenarios.md) |
 
 ## 특징

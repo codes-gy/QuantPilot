@@ -11,7 +11,7 @@
 - 원인: `backend/app/features/strategy/runner.py:65-127` (수정 전 `b719800`)이 DB 세션·Celery task를 직접 불러 테스트하기 어려웠고,
   테스트 파일이 없었다.
 - 죽은 검사: `runner.py:97-105` — 포지션이 없을 때만 진입하므로 `check_position_size(0 + 한도, 한도)`는 항상 통과.
-  실제 한도 확인은 주문 직전 `OrderExecutionFacade`가 한다 ([ADR 0002](../adr/0002-refuse-buy-without-known-position-limit.md)).
+  실제 한도 확인은 주문 직전 `OrderExecutionFacade`가 한다 ([ADR 0007](../adr/0007-refuse-buy-without-known-position-limit.md)).
 - 선택: 러너의 조회 함수(`_current_position_qty_and_entry`, `_has_open_order`), `submit_order_task`, `_submit_guard`, `time.monotonic`을
   테스트에서 바꿔 DB·Redis·Celery 없이 판단만 검증한다. 죽은 검사는 지운다.
 

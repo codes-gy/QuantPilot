@@ -38,7 +38,7 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
     에서 `accepted` → `filled`로 바뀌고, `GET /api/v1/positions`에 수량이 반영되는지 봅니다.
 - [ ] KIS 모의투자에서 **거부되는 주문**(예: 잔고보다 큰 매수)과 **취소된 주문**, **장 마감까지 체결되지 않은 지정가 주문**을
   하나씩 만들어, 각각 `rejected`/`cancelled`로 닫히는지 확인했나요? 체결 조회의 거부·취소 필드(`rjct_qty`, `cncl_yn`,
-  `cncl_cfrm_qty`)도 공식 문서 기준으로만 작성됐습니다 ([ADR 0008](./adr/0008-close-kis-orders-by-order-date.md)).
+  `cncl_cfrm_qty`)도 공식 문서 기준으로만 작성됐습니다 ([ADR 0013](./adr/0013-close-kis-orders-by-order-date.md)).
   지난 거래일 주문은 다음 거래일 첫 폴링(10초 주기)에 닫힙니다.
 - [ ] paper 모드 로그에 `outcome UNKNOWN at broker` 오류가 있었다면 원인을 먼저 확인했나요?
   ```bash
@@ -61,7 +61,7 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
   일일 실현손익은 모드별로 따로 쌓이므로(`daily_pnl:live:<날짜>`), live로 바꾼 날은 0원부터 다시 셉니다.
 - [ ] `UPBIT_ACCESS_KEY`/`UPBIT_SECRET_KEY`: live 모드에서는 코인 전략이 실제 Upbit 주문을 냅니다.
   paper 모드의 코인 주문은 Upbit 주문 API를 호출하지 않고 시세 캐시 최신가로 체결을 흉내 냈을 뿐이라(슬리피지 0, 수수료 0.05% 가정,
-  [ADR 0005](./adr/0005-simulate-paper-crypto-fills-from-price-cache.md)) 실제 Upbit 주문 경로는 검증되지 않았습니다.
+  [ADR 0010](./adr/0010-simulate-paper-crypto-fills-from-price-cache.md)) 실제 Upbit 주문 경로는 검증되지 않았습니다.
   코인을 실전으로 돌릴 생각이 없다면 코인 전략을 모두 일시정지합니다.
 
 ## 4. 남아 있는 미확인 주문 정리
@@ -101,7 +101,7 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
 - [ ] 전환 전에 모든 전략을 일시정지했나요? 전환 후 하나씩 켭니다.
 - [ ] 한 종목에는 전략을 하나만 켤 수 있습니다 (두 번째는 409). 포지션은 종목 단위라, 전략을 바꿔 켜면 새 전략이 기존 포지션을
   이어받아 자기 손절·청산 기준으로 관리합니다. 러너 로그에 `active strategies ... not trading it`가 보이면 같은 종목 전략이
-  둘 켜진 것이니 하나를 끕니다 ([ADR 0006](./adr/0006-one-active-strategy-per-symbol.md)).
+  둘 켜진 것이니 하나를 끕니다 ([ADR 0011](./adr/0011-one-active-strategy-per-symbol.md)).
 - [ ] 각 전략의 `max_position_size`(주 수)와 `stop_loss_pct`를 실전 금액 기준으로 다시 봤나요?
   - 러너는 진입 시 `max_position_size` 전량을 한 번에 시장가로 매수합니다.
   - 주문 직전 워커가 `보유 수량 + 미체결 매수 + 이번 수량 <= max_position_size`를 다시 확인하고,

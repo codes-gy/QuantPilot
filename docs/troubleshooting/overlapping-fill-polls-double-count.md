@@ -14,7 +14,7 @@
     무조건 `update` → 둘 다 `_settle_fill`
 - 재현: Docker `postgres:16-alpine`에 `accepted` 주문 하나를 넣고, 세션 두 개로 `poll_and_apply_fill`을 `asyncio.gather`로 동시에 실행.
   가짜 브로커는 두 폴링이 모두 주문을 읽은 뒤에야(`asyncio.Barrier(2)`) "10주 체결"을 응답한다.
-- 대안 비교: [ADR 0007](../adr/0007-single-flight-fill-poll-with-conditional-update.md)
+- 대안 비교: [ADR 0012](../adr/0012-single-flight-fill-poll-with-conditional-update.md)
 - 선택: Redis 단일 실행 락(1차) + 주문 행 조건부 UPDATE(2차, 갱신에 성공한 쪽만 반영)
 
 ## 조치

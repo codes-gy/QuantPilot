@@ -13,7 +13,7 @@
   - `:228-233`: 체결 수량만 보고 상태를 정함. 거부·취소 필드를 보지 않아 체결 0이면 항상 `accepted`
   - `backend/app/features/trading/repository.py:57-70`: `has_open_order`가 `accepted`를 진행 중으로 보고 종목을 막음
 - 재현: `httpx.MockTransport`로 `inquire-daily-ccld` 응답을 흉내 낸다 (거부 행, 취소 행, 지난 날짜의 미체결 행, 빈 응답).
-- 대안 비교: [ADR 0008](../adr/0008-close-kis-orders-by-order-date.md)
+- 대안 비교: [ADR 0013](../adr/0013-close-kis-orders-by-order-date.md)
 - 선택: 주문 기록 날짜(KST)로 조회, 거부·취소·지난 거래일 잔량을 최종 상태로, 지난 날짜인데 주문이 없으면 `unknown`(사람 확인)
 
 ## 조치

@@ -12,7 +12,7 @@
   - `backend/app/features/strategy/runner.py:56-62,68,117`: 전략마다 같은 종목 포지션을 읽고, 매도 수량은 그 포지션 전체
   - `backend/app/features/strategy/service.py:86-96`: 켜기 시 같은 종목의 다른 활성 전략을 확인하지 않음
 - 재현: 같은 종목(`005930`) 전략 두 개 중 하나가 켜진 상태에서 다른 하나를 켠다.
-- 대안 비교(전략별 포지션, DB 부분 유일 인덱스 등): [ADR 0006](../adr/0006-one-active-strategy-per-symbol.md)
+- 대안 비교(전략별 포지션, DB 부분 유일 인덱스 등): [ADR 0011](../adr/0011-one-active-strategy-per-symbol.md)
 - 선택: 켜기 API에서 409로 막고, 러너는 같은 종목 활성 전략이 둘 이상이면 그 종목을 평가하지 않는다.
 
 ## 조치

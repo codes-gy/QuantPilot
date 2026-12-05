@@ -63,10 +63,10 @@ flowchart LR
 ## 4. 데이터 흐름
 
 1. **시세 수집**: `ingestor`가 KIS/Upbit WebSocket을 구독해 틱을 수신 → `market_data/redis_cache.py`(`PriceCachePort` 구현)를 통해 Redis에 `price:{asset_class}:{symbol}` 키로 캐싱하고 동일 채널에 publish
-2. **전략 평가**: `strategy-runner`가 Redis pub/sub을 구독 → 틱이 들어올 때마다 해당 심볼을 감시하는 활성 전략만 `strategy/engine.py`로 평가 (이동평균 교차, 가격 임계값 등 규칙 기반). 포지션이 종목당 하나라 한 종목에는 활성 전략을 하나만 둔다 — 켜기 API가 409로 막고, 그래도 둘 이상이면 러너가 그 종목을 평가하지 않는다 ([ADR 0006](./docs/adr/0006-one-active-strategy-per-symbol.md))
+2. **전략 평가**: `strategy-runner`가 Redis pub/sub을 구독 → 틱이 들어올 때마다 해당 심볼을 감시하는 활성 전략만 `strategy/engine.py`로 평가 (이동평균 교차, 가격 임계값 등 규칙 기반). 포지션이 종목당 하나라 한 종목에는 활성 전략을 하나만 둔다 — 켜기 API가 409로 막고, 그래도 둘 이상이면 러너가 그 종목을 평가하지 않는다 ([ADR 0011](./docs/adr/0011-one-active-strategy-per-symbol.md))
 3. **리스크 체크**: 러너는 매 틱 손절 조건을 평가해 매도 신호를 낸다 (손절 → 청산 규칙 → 진입 규칙 순서, 쿨다운·미체결 주문 확인 후 제출). 포지션 한도는 주문 직전에 워커의 `OrderExecutionFacade`가 `risk/guard.py`의 `RiskGuard`로 kill switch 확인, 포지션 한도(보유 수량 + 미체결 매수 + 이번 수량, 실행 시점의 활성 전략 설정 기준)와 매도 수량(보유 수량 이내)을 다시 확인한다
-4. **주문 실행**: 통과한 신호는 `trading/tasks.py`의 Celery task로 위임 → `broker/factory.py`가 `TRADING_MODE`(paper/live)와 자산군에 따라 어댑터를 선택(KIS 모의/실전, Upbit 실전, paper 코인은 시뮬레이션 체결) → 결과를 `orders` 테이블에 기록. KIS처럼 접수와 체결이 분리된 브로커는 celery-beat가 10초마다 체결을 확인한다 (단일 실행 락 + 주문 행 조건부 갱신, [ADR 0007](./docs/adr/0007-single-flight-fill-poll-with-conditional-update.md))
-5. **클라이언트 갱신**: 알림(주문 체결/거부/확인 필요 등)은 어느 프로세스에서 생기든 Redis Pub/Sub `channel:notifications`로 발행되고, API 프로세스의 릴레이가 구독해 `/ws/live?token=<JWT>`에 연결된 Flutter 앱으로 보낸다 ([ADR 0009](./docs/adr/0009-relay-notifications-through-redis-pubsub.md)). 시세 틱은 아직 `/ws/live`로 릴레이하지 않는다
+4. **주문 실행**: 통과한 신호는 `trading/tasks.py`의 Celery task로 위임 → `broker/factory.py`가 `TRADING_MODE`(paper/live)와 자산군에 따라 어댑터를 선택(KIS 모의/실전, Upbit 실전, paper 코인은 시뮬레이션 체결) → 결과를 `orders` 테이블에 기록. KIS처럼 접수와 체결이 분리된 브로커는 celery-beat가 10초마다 체결을 확인한다 (단일 실행 락 + 주문 행 조건부 갱신, [ADR 0012](./docs/adr/0012-single-flight-fill-poll-with-conditional-update.md))
+5. **클라이언트 갱신**: 알림(주문 체결/거부/확인 필요 등)은 어느 프로세스에서 생기든 Redis Pub/Sub `channel:notifications`로 발행되고, API 프로세스의 릴레이가 구독해 `/ws/live?token=<JWT>`에 연결된 Flutter 앱으로 보낸다 ([ADR 0014](./docs/adr/0014-relay-notifications-through-redis-pubsub.md)). 시세 틱은 아직 `/ws/live`로 릴레이하지 않는다
 6. **이력 저장**: 체결 이력과 시세 캔들은 PostgreSQL에 저장 — 추후 백테스트/분석에 재사용 (대용량화 시 TimescaleDB 확장 도입 권장)
 
 ## 5. 안전장치 설계
@@ -79,7 +79,7 @@ flowchart LR
 - **일일 손실 한도**: 전략별 손절과는 별개로, 계좌 전체 기준 상위 서킷브레이커. 매도 체결마다 실현손익을 `DailyPnlRepository`(Redis, KST 날짜 기준 자동 리셋)에 누적하고, `DAILY_LOSS_LIMIT_KRW`를 넘으면 `RiskGuard`가 kill switch를 자동 발동한다 — 그 뒤로는 기존 kill switch 경로가 모든 신규 주문을 그대로 차단한다.
 - **Kill switch 감사 로그**: kill switch on/off 상태 자체는 Redis(`KillSwitchRepository`)에 있지만, "언제 왜 발동됐는지"는 별도로 Postgres(`KillSwitchAuditLogRepository`)에 영구 기록한다 — 알림을 놓쳐도 나중에 이력을 되짚어볼 수 있다.
 - **멱등성과 결과 불명 주문**: 모든 주문은 `client_order_id`를 미리 발급하고(`Order.client_order_id` unique 제약), 같은 키로 다시 들어온 주문은 상태와 무관하게 브로커로 다시 보내지 않는다. KIS order-cash에는 이 키를 실어 보낼 필드가 없어 브로커 쪽 멱등성은 없다 — 그래서 주문 task는 자동 재시도하지 않는다. 브로커 응답을 못 받아 접수 여부를 모르는 주문(타임아웃, 해석 불가 응답)은 `unknown` 상태로 남고, 브로커 주문번호 없는 `pending`과 함께 사람이 정리할 때까지 같은 종목 신규 주문을 막는다 (`docs/runbook.md` 4절).
-- **KIS 주문 종료 처리**: 체결 조회는 주문 기록 날짜(KST)로 하고, 거부(`rjct_qty`)는 `rejected`, 취소 확인과 지난 거래일의 미체결 잔량은 `cancelled`로 닫아 종목 차단을 푼다. 지난 날짜로 조회해도 주문이 없으면 추측하지 않고 `unknown`으로 남긴다 ([ADR 0008](./docs/adr/0008-close-kis-orders-by-order-date.md)).
+- **KIS 주문 종료 처리**: 체결 조회는 주문 기록 날짜(KST)로 하고, 거부(`rjct_qty`)는 `rejected`, 취소 확인과 지난 거래일의 미체결 잔량은 `cancelled`로 닫아 종목 차단을 푼다. 지난 날짜로 조회해도 주문이 없으면 추측하지 않고 `unknown`으로 남긴다 ([ADR 0013](./docs/adr/0013-close-kis-orders-by-order-date.md)).
 - **자격증명 분리**: `.env`에서 paper/live 앱키·시크릿을 완전히 분리된 변수로 관리하고, 어느 쪽을 쓸지는 `broker/factory.py`의 `kis_credentials()` 한 곳에서만 고른다. KIS 어댑터는 자격증명을 생성자로만 받고, 토큰 갱신 task는 현재 모드의 토큰만 갱신한다.
 
 ## 6. 헥사고날 아키텍처 (포트 & 어댑터)
