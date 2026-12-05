@@ -11,7 +11,7 @@ run_async(asyncio.run + 루프별 연결 정리)로 파사드(비동기)를 호�
 from app.celery_app import celery_app
 from app.core.async_runner import run_async
 from app.core.config import get_settings
-from app.core.exceptions import BrokerAPIError, KillSwitchEngagedError, RiskLimitExceededError
+from app.core.exceptions import BrokerAPIError
 from app.core.logging import get_logger
 from app.db.session import AsyncSessionLocal
 from app.features.broker.base import AssetClass
@@ -20,6 +20,8 @@ from app.features.notification.factory import get_notification_service
 from app.features.risk.guard import RiskGuard
 from app.features.risk.redis_repository import RedisDailyPnlRepository, RedisKillSwitchRepository
 from app.features.risk.repository import SqlAlchemyKillSwitchAuditLogRepository
+from app.features.strategy.models import StrategyStatus
+from app.features.strategy.repository import SqlAlchemyStrategyRepository
 from app.features.trading.facade import OrderExecutionFacade
 from app.features.trading.repository import SqlAlchemyOrderRepository, SqlAlchemyPositionRepository
 
@@ -39,13 +41,22 @@ async def _submit_order(
 ) -> str:
     settings = get_settings()
     async with AsyncSessionLocal() as db:
+        # 포지션 한도는 신호 시점이 아니라 실행 시점의 전략 설정으로 다시 확인한다.
+        # 전략이 없거나 그 사이 일시정지됐으면 한도를 None으로 넘겨 매수를 거부하게 한다
+        # (매도는 한도와 무관하게 보유 수량 이내에서만 허용된다).
+        strategy = await SqlAlchemyStrategyRepository(db).get(strategy_id) if strategy_id is not None else None
+        max_position_size = (
+            strategy.max_position_size
+            if strategy is not None and strategy.status == StrategyStatus.ACTIVE
+            else None
+        )
         facade = OrderExecutionFacade(
-            orders=SqlAlchemyOrderRepository(db),
-            positions=SqlAlchemyPositionRepository(db),
+            orders=SqlAlchemyOrderRepository(db, settings.trading_mode.value),
+            positions=SqlAlchemyPositionRepository(db, settings.trading_mode.value),
             risk_guard=RiskGuard(
                 kill_switch=RedisKillSwitchRepository(),
                 notifier=get_notification_service(),
-                daily_pnl=RedisDailyPnlRepository(),
+                daily_pnl=RedisDailyPnlRepository(settings.trading_mode.value),
                 daily_loss_limit_krw=settings.daily_loss_limit_krw,
                 audit_log=SqlAlchemyKillSwitchAuditLogRepository(db),
             ),
@@ -61,16 +72,12 @@ async def _submit_order(
             client_order_id=client_order_id,
             strategy_id=strategy_id,
             trading_mode=settings.trading_mode.value,
+            max_position_size=max_position_size,
         )
         return order.client_order_id
 
 
-@celery_app.task(
-    bind=True,
-    max_retries=3,
-    default_retry_delay=2,
-    autoretry_for=(BrokerAPIError,),
-)
+@celery_app.task(bind=True)
 def submit_order_task(
     self,
     *,
@@ -83,29 +90,25 @@ def submit_order_task(
     price: float | None = None,
     strategy_id: int | None = None,
 ) -> str:
-    """client_order_id는 호출부(strategy.runner)가 신호 발생 시점에 미리 발급해 넘겨야
-    한다 — 그래야 이 task가 재시도돼도 매번 동일한 키로 브로커에 전송되어 중복 주문을
-    막을 수 있다.
+    """client_order_id는 호출부(strategy.runner)가 신호 발생 시점에 미리 발급해 넘긴다.
+    같은 키로 다시 들어온 주문은 파사드가 브로커로 다시 보내지 않는다.
 
-    KillSwitchEngagedError/RiskLimitExceededError는 재시도 대상이 아니다 — 비상 정지나
-    리스크 한도 초과는 시간이 지난다고 해결되는 문제가 아니므로 즉시 실패시키고
-    감사 로그(RiskGuard가 이미 알림을 보낸다)에 맡긴다.
+    이 task는 자동 재시도하지 않는다. 브로커 오류 뒤 같은 주문을 다시 보내면, 첫 요청이
+    실제로는 접수된 경우 중복 주문이 된다 (KIS에는 멱등성 키를 보낼 필드가 없다).
+    확실히 접수되지 않은 실패는 주문을 REJECTED로 남기고, 다음 신호가 새 키로 다시 판단한다.
     """
-    try:
-        return run_async(
-            _submit_order(
-                client_order_id=client_order_id,
-                symbol=symbol,
-                side=side,
-                asset_class=asset_class,
-                quantity=quantity,
-                order_type=order_type,
-                price=price,
-                strategy_id=strategy_id,
-            )
+    return run_async(
+        _submit_order(
+            client_order_id=client_order_id,
+            symbol=symbol,
+            side=side,
+            asset_class=asset_class,
+            quantity=quantity,
+            order_type=order_type,
+            price=price,
+            strategy_id=strategy_id,
         )
-    except (KillSwitchEngagedError, RiskLimitExceededError):
-        raise
+    )
 
 
 async def _poll_pending_order_fills() -> int:
@@ -120,7 +123,7 @@ async def _poll_pending_order_fills() -> int:
     settings = get_settings()
     checked = 0
     async with AsyncSessionLocal() as db:
-        orders_repo = SqlAlchemyOrderRepository(db)
+        orders_repo = SqlAlchemyOrderRepository(db, settings.trading_mode.value)
         facades: dict[str, OrderExecutionFacade] = {}
 
         def facade_for(asset_class: str) -> OrderExecutionFacade:
@@ -128,11 +131,11 @@ async def _poll_pending_order_fills() -> int:
             if asset_class not in facades:
                 facades[asset_class] = OrderExecutionFacade(
                     orders=orders_repo,
-                    positions=SqlAlchemyPositionRepository(db),
+                    positions=SqlAlchemyPositionRepository(db, settings.trading_mode.value),
                     risk_guard=RiskGuard(
                         kill_switch=RedisKillSwitchRepository(),
                         notifier=get_notification_service(),
-                        daily_pnl=RedisDailyPnlRepository(),
+                        daily_pnl=RedisDailyPnlRepository(settings.trading_mode.value),
                         daily_loss_limit_krw=settings.daily_loss_limit_krw,
                         audit_log=SqlAlchemyKillSwitchAuditLogRepository(db),
                     ),

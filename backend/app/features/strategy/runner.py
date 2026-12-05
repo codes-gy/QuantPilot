@@ -50,13 +50,13 @@ async def _load_active_strategies() -> list[Strategy]:
 
 async def _has_open_order(symbol: str) -> bool:
     async with AsyncSessionLocal() as db:
-        return await SqlAlchemyOrderRepository(db).has_open_order(symbol)
+        return await SqlAlchemyOrderRepository(db, get_settings().trading_mode.value).has_open_order(symbol)
 
 
 async def _current_position_qty_and_entry(symbol: str) -> tuple[float, float] | None:
     """(수량, 평균진입가) — 포지션이 없으면 None."""
     async with AsyncSessionLocal() as db:
-        position = await SqlAlchemyPositionRepository(db).get_by_symbol(symbol)
+        position = await SqlAlchemyPositionRepository(db, get_settings().trading_mode.value).get_by_symbol(symbol)
         if position is None or position.quantity <= 0:
             return None
         return position.quantity, position.avg_entry_price
@@ -91,9 +91,13 @@ async def _evaluate_strategy(
         if candidate is Signal.BUY:
             # TODO: 지금은 max_position_size 전량을 한 번에 매수하는 단순 사이징이다.
             #       분할 매수/자금 배분 등 정교한 사이징 규칙은 이후 개선 대상.
+            # 포지션 한도(보유 수량 + 미체결 매수 + 이번 수량)는 주문 직전 워커의
+            # OrderExecutionFacade가 DB 기준으로 다시 확인한다. 여기서는 신호 단계의 사전 점검만 한다
+            # (지금은 포지션이 없을 때만 진입하므로 held_qty는 0이다 — 피라미딩을 넣으면 의미가 생긴다).
+            held_qty = position[0] if position is not None else 0.0
             try:
                 await risk_guard.check_position_size(
-                    strategy.max_position_size, strategy.max_position_size
+                    held_qty + strategy.max_position_size, strategy.max_position_size
                 )
             except RiskLimitExceededError as exc:
                 logger.info("entry blocked by position size limit: %s", exc)
@@ -179,10 +183,11 @@ async def _run_asset_class(asset_class: AssetClass, risk_guard: RiskGuard) -> No
 async def run() -> None:
     configure_logging()
     settings = get_settings()
+    settings.assert_safe_to_start()  # 주문 신호를 내는 프로세스라 API와 똑같이 기동 전에 검사한다
     risk_guard = RiskGuard(
         kill_switch=RedisKillSwitchRepository(),
         notifier=get_notification_service(),
-        daily_pnl=RedisDailyPnlRepository(),
+        daily_pnl=RedisDailyPnlRepository(settings.trading_mode.value),
         daily_loss_limit_krw=settings.daily_loss_limit_krw,
     )
     await asyncio.gather(

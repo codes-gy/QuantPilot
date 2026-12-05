@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from app.core.config import get_settings
-from app.core.exceptions import BrokerAPIError, SymbolNotFoundError
+from app.core.exceptions import BrokerAPIError, BrokerOrderStateUnknownError, SymbolNotFoundError
 from app.core.logging import get_logger
 from app.features.broker.base import (
     AssetClass,
@@ -85,17 +85,52 @@ class KISBrokerAdapter(BrokerAdapter):
             "ORD_UNPR": str(int(order.price)) if order.price is not None else "0",
         }
 
-        response = await self._http.post(
-            "/uapi/domestic-stock/v1/trading/order-cash",
-            headers=await self._headers(tr_id),
-            json=body,
-        )
-        data = response.json()
+        # 오류를 두 가지로 나눈다 (주문 중복을 막기 위해 중요):
+        # - BrokerAPIError: 주문이 KIS에 접수되지 않은 게 확실함 (연결 실패, 토큰 실패, rt_cd 거부)
+        # - BrokerOrderStateUnknownError: 요청이 KIS에 닿았을 수 있음 (응답 대기 중 오류, 해석 불가 응답)
+        # KIS order-cash에는 우리 쪽 멱등성 키(client_order_id)를 실어 보낼 필드가 없어서,
+        # 뒤의 경우에 다시 보내면 같은 주문이 두 번 나갈 수 있다 — 호출부는 재전송하지 않는다.
+        try:
+            headers = await self._headers(tr_id)
+        except BrokerAPIError:
+            raise
+        except Exception as exc:
+            raise BrokerAPIError(f"KIS order-cash not sent (auth/header failure): {exc!r}") from exc
 
-        if response.status_code != 200 or data.get("rt_cd") != "0":
+        try:
+            response = await self._http.post(
+                "/uapi/domestic-stock/v1/trading/order-cash",
+                headers=headers,
+                json=body,
+            )
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            raise BrokerAPIError(f"KIS order-cash not sent (connection failed): {exc!r}") from exc
+        except httpx.HTTPError as exc:
+            raise BrokerOrderStateUnknownError(
+                f"KIS order-cash outcome unknown ({order.symbol} {order.side} {order.quantity}): {exc!r}"
+            ) from exc
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise BrokerOrderStateUnknownError(
+                f"KIS order-cash outcome unknown: unparseable response (HTTP {response.status_code})"
+            ) from exc
+
+        rt_cd = data.get("rt_cd") if isinstance(data, dict) else None
+        if rt_cd is None:
+            raise BrokerOrderStateUnknownError(
+                f"KIS order-cash outcome unknown: no rt_cd in response (HTTP {response.status_code})"
+            )
+        if rt_cd != "0":
             raise BrokerAPIError(f"KIS order-cash failed: {data.get('msg1', response.text)}")
 
-        output = data["output"]
+        output = data.get("output") or {}
+        if response.status_code != 200 or not output.get("KRX_FWDG_ORD_ORGNO") or not output.get("ODNO"):
+            # 접수(rt_cd=0)는 됐는데 주문번호를 모르면 체결 확인을 할 수 없다 — 사람이 확인해야 한다.
+            raise BrokerOrderStateUnknownError(
+                f"KIS order-cash accepted without order number (HTTP {response.status_code}): {data!r}"
+            )
         broker_order_id = f"{output['KRX_FWDG_ORD_ORGNO']}:{output['ODNO']}"
         # order-cash 응답은 접수 확인일 뿐 체결 여부를 포함하지 않는다 — 체결 확인은
         # get_order_fill_status()를 통해 trading/tasks.py의 poll_pending_order_fills가 주기적으로 확인한다.

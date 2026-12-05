@@ -4,6 +4,9 @@ from celery.schedules import crontab
 from app.core.config import get_settings
 
 settings = get_settings()
+# celery-worker(주문 실행)와 celery-beat는 app.main을 거치지 않으므로 여기서 직접 검사한다.
+# strategy-runner도 trading.tasks를 통해 이 모듈을 import한다.
+settings.assert_safe_to_start()
 
 celery_app = Celery(
     "quantpilot",

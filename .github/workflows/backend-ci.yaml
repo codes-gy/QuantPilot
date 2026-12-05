@@ -2,7 +2,9 @@ name: Backend CI
 
 on:
   pull_request:
-    branches: [main]
+    # 쌓인 PR(base가 improve/* 브랜치)에서도 검사가 돌게 한다. 배포(이미지 push)는 backend-image.yaml이
+    # main push에서만 하므로 PR에서는 돌지 않는다.
+    branches: [main, "improve/**"]
     paths:
       - "backend/**"
       - ".github/workflows/backend-ci.yaml"
@@ -20,6 +22,24 @@ jobs:
   lint-and-test:
     name: Lint & Test
     runs-on: ubuntu-latest
+
+    # tests/db(실제 Postgres 동시성·마이그레이션)와 Redis 락 테스트는 아래 서비스가 있어야 돈다.
+    # 없으면 건너뛰므로, CI에서 일회용 컨테이너를 띄워 함께 검사한다.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: qp
+          POSTGRES_PASSWORD: qp
+          POSTGRES_DB: qp
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U qp" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
 
     steps:
       - name: Checkout
@@ -51,4 +71,7 @@ jobs:
         run: python -c "import app.main"
 
       - name: Test (pytest)
+        env:
+          QUANTPILOT_TEST_DATABASE_URL: postgresql+asyncpg://qp:qp@127.0.0.1:5432/qp
+          QUANTPILOT_TEST_REDIS_URL: redis://127.0.0.1:6379/0
         run: pytest -v

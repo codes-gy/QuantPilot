@@ -1,0 +1,118 @@
+# 운영 런북: 실전(live) 모드 전환 전 체크리스트
+
+`TRADING_MODE`를 `paper`에서 `live`로 바꾸기 **전에** 아래 항목을 위에서부터 순서대로 확인합니다.
+하나라도 확인하지 못했으면 전환하지 않습니다. 명령 예시는 서버 운영 구성(`docker-compose.prod.yml`) 기준이고,
+개발 PC에서는 `-f docker-compose.prod.yml`을 빼고 실행합니다.
+
+```bash
+C="docker compose -f docker-compose.prod.yml"
+PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
+```
+
+## 1. 코드와 DB 버전
+
+- [ ] 서버 이미지가 포지션 모드 분리(Alembic `c3f1a9d2e7b4`) 이후 버전인가요?
+  ```bash
+  $C run --rm migrate alembic current     # c3f1a9d2e7b4 (head) 가 나와야 함
+  ```
+- [ ] 마이그레이션이 아래 메시지로 실패했다면, 기존 포지션이 모의/실전 중 어느 쪽인지 사람이 정해야 합니다.
+  ```
+  RuntimeError: positions has N row(s) and orders has M live order(s): cannot tell whether existing positions are paper or live ...
+  ```
+  1. 기존 포지션을 봅니다: `$PSQL -c "SELECT symbol, quantity, avg_entry_price FROM positions;"`
+  2. KIS 실전 계좌(HTS/MTS)의 보유 종목과 비교합니다.
+  3. 전부 모의라면 `paper`, 전부 실전이라면 `live`로 지정해 다시 실행합니다.
+     ```bash
+     $C run --rm migrate alembic -x existing_positions_mode=paper upgrade head
+     ```
+  4. 섞여 있다면 한쪽으로 지정해 올린 뒤, 다른 쪽 행을 SQL로 고칩니다
+     (`UPDATE positions SET trading_mode = 'live' WHERE symbol = '...';`).
+  5. 마이그레이션이 끝나야 `migrate` 다음 서비스들이 뜹니다. `bash deploy/deploy.sh`로 다시 올립니다.
+
+## 2. 모의투자에서 먼저 확인할 것
+
+- [ ] paper 모드에서 KIS 모의투자 키로 최소 한 번 **매수 → 체결 확인 → 매도**가 끝까지 돌았나요?
+  - `get_order_fill_status`(체결 조회 TR `VTTC8001R`/`TTTC8001R`)는 공식 문서 기준으로만 작성됐고 실제 계좌로
+    검증되지 않았습니다 (`backend/app/features/broker/kis/client.py`). 이 단계를 건너뛰지 않습니다.
+  - 확인 방법: 주문 후 `$PSQL -c "SELECT client_order_id, side, quantity, status, filled_quantity FROM orders WHERE trading_mode='paper' ORDER BY created_at DESC LIMIT 5;"`
+    에서 `accepted` → `filled`로 바뀌고, `GET /api/v1/positions`에 수량이 반영되는지 봅니다.
+- [ ] paper 모드 로그에 `outcome UNKNOWN at broker` 오류가 있었다면 원인을 먼저 확인했나요?
+  ```bash
+  $C logs --since 24h celery-worker | grep -i "unknown"
+  ```
+
+## 3. `.env` 설정
+
+- [ ] `SECRET_KEY`를 기본값(`change-me`)이 아닌 값으로 바꿨나요?
+- [ ] `KIS_LIVE_APP_KEY`, `KIS_LIVE_APP_SECRET`, `KIS_LIVE_ACCOUNT_NO`(`12345678-01` 형식),
+      `KIS_LIVE_BASE_URL`, `KIS_LIVE_WS_URL` 다섯 개를 모두 채웠나요?
+  - 하나라도 비어 있으면 api, celery-worker, celery-beat, strategy-runner, ingestor가 모두
+    `실전 매매 모드 기동을 거부합니다`를 남기고 종료합니다. 운영 구성은 `restart: unless-stopped`라 재시작을
+    반복하므로, 전환 직후 아래로 확인합니다.
+    ```bash
+    $C ps                                            # Restarting 상태인 서비스가 없어야 함
+    $C logs --since 5m | grep "기동을 거부"            # 아무 것도 나오지 않아야 함
+    ```
+- [ ] `DAILY_LOSS_LIMIT_KRW`에 값을 넣었나요? 비워 두면 일일 손실 한도가 꺼진 상태입니다.
+  일일 실현손익은 모드별로 따로 쌓이므로(`daily_pnl:live:<날짜>`), live로 바꾼 날은 0원부터 다시 셉니다.
+- [ ] `UPBIT_ACCESS_KEY`/`UPBIT_SECRET_KEY`: live 모드에서는 코인 전략이 실제 Upbit 주문을 냅니다
+  (paper 모드에서는 Upbit을 호출하지 않음). 코인을 실전으로 돌릴 생각이 없다면 코인 전략을 모두 일시정지합니다.
+
+## 4. 남아 있는 미확인 주문 정리
+
+브로커 주문번호 없이 남은 `pending`과 `unknown` 주문은 실제로 접수됐을 수 있어서, 시간이 지나도 같은 종목의
+신규 주문을 계속 막습니다. 자동으로 풀리지 않습니다.
+
+- [ ] live 쪽에 정리 안 된 주문이 없나요?
+  ```bash
+  $PSQL -c "SELECT client_order_id, symbol, side, quantity, status, created_at FROM orders
+            WHERE trading_mode='live' AND status IN ('pending','unknown') AND broker_order_id IS NULL;"
+  ```
+- 정리 방법 (주문마다):
+  1. KIS HTS/MTS 주문체결 내역에서 그 시각·종목·수량의 주문이 있는지 확인합니다.
+  2. **접수되지 않았다면** 거부로 닫습니다.
+     ```sql
+     UPDATE orders SET status = 'rejected' WHERE client_order_id = '<id>';
+     ```
+  3. **접수됐다면** KIS 주문번호를 `조직번호:주문번호` 형식으로 넣고 `accepted`로 바꿉니다. 체결 폴링(10초 주기)이
+     체결 수량을 가져와 포지션에 반영합니다.
+     ```sql
+     UPDATE orders SET status = 'accepted', broker_order_id = '<KRX_FWDG_ORD_ORGNO>:<ODNO>' WHERE client_order_id = '<id>';
+     ```
+- 워커 컨테이너가 메모리 상한으로 재시작되면 주문 도중이던 건이 `pending`으로 남을 수 있습니다
+  (`deploy/README.md` 메모리 구성 참고). 전환 후에도 위 쿼리를 주기적으로 확인합니다.
+
+## 5. 전략과 포지션
+
+- [ ] 전환 전에 모든 전략을 일시정지했나요? 전환 후 하나씩 켭니다.
+- [ ] 각 전략의 `max_position_size`(주 수)와 `stop_loss_pct`를 실전 금액 기준으로 다시 봤나요?
+  - 러너는 진입 시 `max_position_size` 전량을 한 번에 시장가로 매수합니다.
+  - 주문 직전 워커가 `보유 수량 + 미체결 매수 + 이번 수량 <= max_position_size`를 다시 확인하고,
+    전략이 없거나 활성 상태가 아니면 매수를 거부합니다.
+- [ ] 실전 계좌에 이미 들고 있는 종목이 있나요? 앱은 증권사 잔고를 `positions`에 가져오지 않습니다.
+  live 모드의 `positions`는 비어서 시작하므로, 이미 보유한 종목은 앱이 손절하지 않고 매도도 거부합니다
+  (보유 수량보다 많은 매도 거부). 감시 종목과 겹치지 않게 하거나, 그 종목은 앱 밖에서 관리합니다.
+- [ ] 모의 포지션은 live로 바꿔도 그대로 paper로 남고 live 판단에 쓰이지 않습니다. 따로 지울 필요는 없습니다.
+
+## 6. 한 곳에서만 실행
+
+- [ ] PC와 서버에서 동시에 돌리고 있지 않나요? 같은 키로 전략이 두 곳에서 돌면 주문이 두 번 나갑니다
+  (`deploy/README.md` 참고). 서버로 옮겼다면 PC는 `docker compose down`으로 내려 둡니다.
+
+## 7. 전환과 전환 직후 확인
+
+1. `.env`에서 `TRADING_MODE=live`로 바꿉니다.
+2. `bash deploy/deploy.sh`로 다시 띄웁니다.
+3. 확인합니다.
+   - [ ] `curl -s localhost:8000/health` → `"trading_mode":"live"`
+   - [ ] `$C ps`에서 모든 서비스가 Up (Restarting 없음)
+   - [ ] `$C logs -f --tail=100 strategy-runner celery-worker`에 오류가 없음
+4. 첫 전략을 켠 뒤 첫 주문이 `accepted` → `filled`로 바뀌는지, KIS 앱의 체결 내역과 수량·가격이 같은지 직접 비교합니다.
+
+## 되돌리기
+
+- `.env`에서 `TRADING_MODE=paper`로 바꾸고 `bash deploy/deploy.sh`를 실행합니다.
+- live 주문·포지션은 DB에 live로 남아 있고, paper 모드에서는 읽히지 않습니다. 실전 계좌에 남은 보유 종목은
+  앱이 더 이상 관리하지 않으므로 KIS 앱에서 직접 확인합니다.
+- 마이그레이션 `c3f1a9d2e7b4`를 되돌리면(`alembic downgrade 85ea531eb367`) 같은 종목이 두 모드에 다 있을 때 거부됩니다.
+  되돌리기 전 이미지로 배포를 되돌리는 경우의 주의는 `deploy/README.md` 5절을 참고합니다.
