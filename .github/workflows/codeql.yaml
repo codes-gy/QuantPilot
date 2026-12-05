@@ -1,0 +1,44 @@
+name: CodeQL
+
+# 정적 보안 분석. 이 저장소에서 CodeQL이 지원하는 언어는 Python(backend)뿐이다.
+# Flutter/Dart(frontend)는 CodeQL 미지원이라 넣지 않았다.
+on:
+  pull_request:
+    branches: [main, "improve/**"]
+    paths:
+      - "backend/**"
+      - ".github/workflows/codeql.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/codeql.yaml"
+  schedule:
+    - cron: "17 3 * * 1" # 매주 월요일 03:17 UTC (12:17 KST)
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (python)
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: python
+          build-mode: none
+          queries: security-extended
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:python"

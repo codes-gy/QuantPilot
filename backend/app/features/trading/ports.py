@@ -38,6 +38,8 @@ class OrderRepository(ABC):
         True를 돌려준다. 다른 폴링이 먼저 같은 체결을 기록했으면 아무것도 바꾸지 않고 False를
         돌려준다 — 호출부는 False면 포지션/손익에 반영하지 않는다. 어느 쪽이든 order는 DB의
         최신 값으로 다시 읽힌다. 호출 전에 order 객체를 직접 수정하면 안 된다.
+
+        커밋하지 않는다. 포지션 변경과 함께 TradingUnitOfWork.commit()으로 한 번에 확정한다.
         """
         ...
 
@@ -45,7 +47,14 @@ class OrderRepository(ABC):
     async def add(self, order: Order) -> Order: ...
 
     @abstractmethod
-    async def update(self, order: Order) -> Order: ...
+    async def update(self, order: Order) -> Order:
+        """주문 행 변경을 바로 확정(커밋)한다. 포지션 변경과 묶어야 하면 stage()를 쓴다."""
+        ...
+
+    @abstractmethod
+    async def stage(self, order: Order) -> Order:
+        """주문 행 변경을 지금 트랜잭션에 올리기만 하고 커밋하지 않는다 (TradingUnitOfWork가 확정)."""
+        ...
 
 
 class PositionRepository(ABC):
@@ -53,9 +62,25 @@ class PositionRepository(ABC):
     async def get_by_symbol(self, symbol: str) -> Position | None: ...
 
     @abstractmethod
-    async def upsert(self, position: Position) -> Position: ...
+    async def upsert(self, position: Position) -> Position:
+        """포지션 변경을 지금 트랜잭션에 올린다. 커밋하지 않는다 (TradingUnitOfWork가 확정)."""
+        ...
 
     @abstractmethod
     async def list_all(self) -> list[Position]:
         """대시보드의 보유 포지션 요약(GET /positions)이 사용한다."""
         ...
+
+
+class TradingUnitOfWork(ABC):
+    """주문 행과 포지션 변경을 한 트랜잭션으로 확정한다.
+
+    체결 반영은 "주문 행 갱신 + 포지션 갱신"이 같이 커밋되거나 같이 사라져야 한다. 따로 커밋하면
+    그 사이 프로세스가 죽었을 때 주문은 체결로 기록됐는데 포지션에는 빠진 상태가 남는다.
+    """
+
+    @abstractmethod
+    async def commit(self) -> None: ...
+
+    @abstractmethod
+    async def rollback(self) -> None: ...

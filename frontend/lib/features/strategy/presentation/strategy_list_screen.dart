@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../market_watch/presentation/market_watch_screen.dart';
 import '../data/strategy_repository.dart';
 import '../domain/strategy.dart';
 import 'strategy_form_screen.dart';
@@ -99,36 +100,49 @@ class _StrategyTileState extends ConsumerState<_StrategyTile> {
       context: context,
       showDragHandle: true,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(title: Text(s.name), subtitle: Text(s.summary)),
-            if (active)
-              const ListTile(
-                leading: Icon(Icons.info_outline),
-                title: Text('실행 중인 전략은 수정하거나 삭제할 수 없어요. 먼저 꺼 주세요.'),
+        // 메뉴가 늘어 낮은 화면(가로 모드 등)에서 넘치지 않도록 스크롤되게 한다.
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(title: Text(s.name), subtitle: Text(s.summary)),
+              ListTile(
+                key: const ValueKey('action-live-price'),
+                leading: const Icon(Icons.show_chart),
+                title: const Text('실시간 시세'),
+                onTap: () => Navigator.pop(ctx, 'live-price'),
               ),
-            ListTile(
-              key: const ValueKey('action-edit'),
-              leading: const Icon(Icons.edit),
-              title: const Text('수정'),
-              subtitle: !active && !s.isEditableInForm ? const Text('이 규칙은 화면에서 수정할 수 없어요.') : null,
-              enabled: canEdit,
-              onTap: () => Navigator.pop(ctx, 'edit'),
-            ),
-            ListTile(
-              key: const ValueKey('action-delete'),
-              leading: Icon(Icons.delete, color: active ? null : Theme.of(ctx).colorScheme.error),
-              title: const Text('삭제'),
-              enabled: !active,
-              onTap: () => Navigator.pop(ctx, 'delete'),
-            ),
-          ],
+              if (active)
+                const ListTile(
+                  leading: Icon(Icons.info_outline),
+                  title: Text('실행 중인 전략은 수정하거나 삭제할 수 없어요. 먼저 꺼 주세요.'),
+                ),
+              ListTile(
+                key: const ValueKey('action-edit'),
+                leading: const Icon(Icons.edit),
+                title: const Text('수정'),
+                subtitle: !active && !s.isEditableInForm ? const Text('이 규칙은 화면에서 수정할 수 없어요.') : null,
+                enabled: canEdit,
+                onTap: () => Navigator.pop(ctx, 'edit'),
+              ),
+              ListTile(
+                key: const ValueKey('action-delete'),
+                leading: Icon(Icons.delete, color: active ? null : Theme.of(ctx).colorScheme.error),
+                title: const Text('삭제'),
+                enabled: !active,
+                onTap: () => Navigator.pop(ctx, 'delete'),
+              ),
+            ],
+          ),
         ),
       ),
     );
     if (!mounted) return;
-    if (action == 'edit') {
+    if (action == 'live-price') {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => MarketWatchScreen(symbol: s.symbol)),
+      );
+    } else if (action == 'edit') {
       await Navigator.of(context).push(
         MaterialPageRoute<bool>(builder: (_) => StrategyFormScreen(initial: s)),
       );

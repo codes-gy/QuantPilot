@@ -95,6 +95,10 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
   `filled`/`cancelled`로 닫은 뒤 `positions`의 수량·평단을 같이 맞춥니다 (이 경로는 포지션을 자동으로 고치지 않습니다).
 - 워커 컨테이너가 메모리 상한으로 재시작되면 주문 도중이던 건이 `pending`으로 남을 수 있습니다
   (`deploy/README.md` 메모리 구성 참고). 전환 후에도 위 쿼리를 주기적으로 확인합니다.
+- 즉시 체결 응답(paper 코인 등)을 받은 뒤 DB 기록이 실패하면 주문과 포지션 변경이 함께 롤백되고 주문은 `pending`(주문번호 없음)으로
+  남습니다 ([ADR 0015](./adr/0015-settle-fills-in-one-transaction.md)). 워커 로그의
+  `but recording it failed`(앞에 `was filled at broker (조직번호:주문번호)`)에 브로커 주문번호가 있으니, 위 3번처럼 정리하되 이미 체결된 주문이므로
+  `filled_quantity`·`avg_fill_price`를 넣고 `positions`도 함께 맞춥니다.
 
 ## 5. 전략과 포지션
 
@@ -125,6 +129,21 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
    - [ ] `$C ps`에서 모든 서비스가 Up (Restarting 없음)
    - [ ] `$C logs -f --tail=100 strategy-runner celery-worker`에 오류가 없음
 4. 첫 전략을 켠 뒤 첫 주문이 `accepted` → `filled`로 바뀌는지, KIS 앱의 체결 내역과 수량·가격이 같은지 직접 비교합니다.
+
+## 7-1. 로그와 지표 보기
+
+- 운영 `.env`에 `LOG_FORMAT=json`을 넣으면 모든 프로세스가 한 줄 JSON 로그를 남깁니다. 주문 하나의 흐름:
+  ```bash
+  $C logs --since 24h celery-worker | grep '"client_order_id": "<id>"'
+  $C logs --since 24h celery-worker | grep '"event": "order_submitted"' | grep -v '"status": "accepted"'   # 거부·불명·즉시 체결
+  ```
+- 주문 지표(로그인 토큰 필요, Prometheus 텍스트):
+  ```bash
+  curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/v1/metrics
+  # orders_total{mode="live",outcome="unknown",side="buy"} 가 늘었다면 4절대로 정리
+  # 평균 브로커 응답 시간 = order_broker_seconds_sum / order_broker_seconds_count
+  ```
+  지표는 Redis 해시 `metrics:counters`에 쌓여 Redis 데이터가 지워지면 0부터 다시 셉니다.
 
 ## 8. 모의투자 1주 연속 운영 (사람이 할 일)
 

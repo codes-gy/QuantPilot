@@ -1,4 +1,4 @@
-"""OrderExecutionFacade(신호 -> 리스크 재확인 -> 주문 -> 포지션 반영) 테스트.
+"""OrderExecutionFacade(uow=InMemoryUnitOfWork(), 신호 -> 리스크 재확인 -> 주문 -> 포지션 반영) 테스트.
 
 이 파사드가 실제 돈이 오가는 유일한 진입점인데도 기존에 전혀 테스트되어
 있지 않아서 새로 작성했다. 특히 멱등성(재시도 시 중복 주문 방지)과
@@ -17,7 +17,7 @@ from app.features.broker.base import AssetClass, Balance, BrokerAdapter, OrderRe
 from app.features.risk.guard import RiskGuard
 from app.features.trading.facade import OrderExecutionFacade
 from app.features.trading.models import Order, OrderStatus, Position
-from app.features.trading.ports import OrderRepository, PositionRepository
+from app.features.trading.ports import OrderRepository, PositionRepository, TradingUnitOfWork
 
 
 class InMemoryOrderRepository(OrderRepository):
@@ -75,6 +75,23 @@ class InMemoryOrderRepository(OrderRepository):
         self._orders_by_client_id[order.client_order_id] = order
         self._committed[order.client_order_id] = (str(order.status), order.filled_quantity or 0.0)
         return order
+
+    async def stage(self, order: Order) -> Order:
+        return await self.update(order)
+
+
+class InMemoryUnitOfWork(TradingUnitOfWork):
+    """메모리 저장소는 쓰는 즉시 반영되므로 커밋/롤백 횟수만 센다."""
+
+    def __init__(self) -> None:
+        self.commits = 0
+        self.rollbacks = 0
+
+    async def commit(self) -> None:
+        self.commits += 1
+
+    async def rollback(self) -> None:
+        self.rollbacks += 1
 
 
 class InMemoryPositionRepository(PositionRepository):
@@ -135,7 +152,7 @@ async def test_submit_order_blocked_by_kill_switch_before_reaching_broker(orders
     await kill_switch.engage()
     guard = RiskGuard(kill_switch=kill_switch)
     broker = FakeBroker(OrderResult(broker_order_id="x", status="filled", filled_quantity=1, avg_fill_price=100))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     with pytest.raises(KillSwitchEngagedError):
         await facade.submit_order(symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=1)
@@ -148,7 +165,7 @@ async def test_submit_order_places_order_and_creates_position_on_buy_fill(orders
     broker = FakeBroker(
         OrderResult(broker_order_id="broker-1", status="filled", filled_quantity=10, avg_fill_price=70_000)
     )
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     order = await facade.submit_order(
         symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-1"
@@ -168,7 +185,7 @@ async def test_submit_order_is_idempotent_for_already_completed_orders(orders, p
     broker = FakeBroker(
         OrderResult(broker_order_id="broker-1", status="filled", filled_quantity=10, avg_fill_price=70_000)
     )
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     first = await facade.submit_order(
         symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-dup"
@@ -185,11 +202,11 @@ async def test_submit_order_averages_entry_price_across_multiple_buys(orders, po
     guard = RiskGuard(kill_switch=kill_switch)
 
     broker1 = FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=70_000))
-    facade1 = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker1)
+    facade1 = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker1)
     await facade1.submit_order(symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-buy-1")
 
     broker2 = FakeBroker(OrderResult(broker_order_id="b2", status="filled", filled_quantity=10, avg_fill_price=90_000))
-    facade2 = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker2)
+    facade2 = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker2)
     await facade2.submit_order(symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-buy-2")
 
     position = await positions.get_by_symbol("005930")
@@ -201,11 +218,11 @@ async def test_submit_order_records_realized_pnl_on_sell_fill(orders, positions,
     guard = RiskGuard(kill_switch=kill_switch, daily_pnl=daily_pnl, daily_loss_limit_krw=None)
 
     buy_broker = FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=70_000))
-    buy_facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=buy_broker)
+    buy_facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=buy_broker)
     await buy_facade.submit_order(symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-buy")
 
     sell_broker = FakeBroker(OrderResult(broker_order_id="b2", status="filled", filled_quantity=10, avg_fill_price=75_000))
-    sell_facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=sell_broker)
+    sell_facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=sell_broker)
     await sell_facade.submit_order(symbol="005930", side="sell", asset_class="kr_stock", quantity=10, client_order_id="cid-sell")
 
     assert await daily_pnl.get_today_realized_pnl() == 50_000  # (75,000 - 70,000) * 10
@@ -220,12 +237,12 @@ async def test_submit_order_engages_kill_switch_when_sell_fill_breaches_daily_lo
     guard = RiskGuard(kill_switch=kill_switch, daily_pnl=daily_pnl, daily_loss_limit_krw=100_000)
 
     buy_broker = FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=70_000))
-    buy_facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=buy_broker)
+    buy_facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=buy_broker)
     await buy_facade.submit_order(symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-buy")
 
     # 200,000원 손실로 매도 체결 -> 일일 한도(100,000원) 초과 -> kill switch 자동 발동
     sell_broker = FakeBroker(OrderResult(broker_order_id="b2", status="filled", filled_quantity=10, avg_fill_price=50_000))
-    sell_facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=sell_broker)
+    sell_facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=sell_broker)
     await sell_facade.submit_order(symbol="005930", side="sell", asset_class="kr_stock", quantity=10, client_order_id="cid-sell")
 
     assert await kill_switch.is_engaged() is True
@@ -244,7 +261,7 @@ async def test_submit_order_with_accepted_only_response_does_not_update_position
     """
     guard = RiskGuard(kill_switch=kill_switch)
     broker = FakeBroker(OrderResult(broker_order_id="b1", status="accepted"))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     order = await facade.submit_order(
         symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-accept"
@@ -257,7 +274,7 @@ async def test_submit_order_with_accepted_only_response_does_not_update_position
 async def test_pending_order_appears_in_list_pending_until_filled(orders, positions, kill_switch):
     guard = RiskGuard(kill_switch=kill_switch)
     broker = FakeBroker(OrderResult(broker_order_id="b1", status="accepted"))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     order = await facade.submit_order(
         symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-pending"
@@ -270,7 +287,7 @@ async def test_pending_order_appears_in_list_pending_until_filled(orders, positi
 async def test_poll_and_apply_fill_updates_position_when_broker_reports_full_fill(orders, positions, kill_switch):
     guard = RiskGuard(kill_switch=kill_switch)
     submit_broker = FakeBroker(OrderResult(broker_order_id="b1", status="accepted"))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=submit_broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=submit_broker)
     order = await facade.submit_order(
         symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-poll"
     )
@@ -283,7 +300,7 @@ async def test_poll_and_apply_fill_updates_position_when_broker_reports_full_fil
             OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=70_000)
         ],
     )
-    poll_facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=poll_broker)
+    poll_facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=poll_broker)
     updated = await poll_facade.poll_and_apply_fill(order)
 
     assert updated.status == OrderStatus.FILLED
@@ -303,7 +320,7 @@ async def test_poll_and_apply_fill_does_not_double_count_across_multiple_partial
     """
     guard = RiskGuard(kill_switch=kill_switch)
     submit_broker = FakeBroker(OrderResult(broker_order_id="b1", status="accepted"))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=submit_broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=submit_broker)
     order = await facade.submit_order(
         symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-partial"
     )
@@ -315,7 +332,7 @@ async def test_poll_and_apply_fill_does_not_double_count_across_multiple_partial
             OrderResult(broker_order_id="b1", status="partially_filled", filled_quantity=4, avg_fill_price=70_000),
         ],
     )
-    poll_facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=poll_broker)
+    poll_facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=poll_broker)
     order = await poll_facade.poll_and_apply_fill(order)
 
     assert order.status == OrderStatus.PARTIALLY_FILLED
@@ -328,7 +345,7 @@ async def test_poll_and_apply_fill_does_not_double_count_across_multiple_partial
             OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=70_000),
         ],
     )
-    poll_facade_2 = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=poll_broker_2)
+    poll_facade_2 = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=poll_broker_2)
     order = await poll_facade_2.poll_and_apply_fill(order)
 
     assert order.status == OrderStatus.FILLED
@@ -339,7 +356,7 @@ async def test_poll_and_apply_fill_does_not_double_count_across_multiple_partial
 async def test_poll_and_apply_fill_is_noop_when_broker_reports_no_change(orders, positions, kill_switch):
     guard = RiskGuard(kill_switch=kill_switch)
     submit_broker = FakeBroker(OrderResult(broker_order_id="b1", status="accepted"))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=submit_broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=submit_broker)
     order = await facade.submit_order(
         symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-nochange"
     )
@@ -348,7 +365,7 @@ async def test_poll_and_apply_fill_is_noop_when_broker_reports_no_change(orders,
         OrderResult(broker_order_id="b1", status="accepted"),
         fill_status_results=[OrderResult(broker_order_id="b1", status="accepted")],  # 아직 그대로 미체결
     )
-    poll_facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=poll_broker)
+    poll_facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=poll_broker)
     updated = await poll_facade.poll_and_apply_fill(order)
 
     assert updated.status == OrderStatus.ACCEPTED
@@ -365,12 +382,12 @@ async def test_poll_and_apply_fill_engages_kill_switch_when_late_confirmed_sell_
 
     # 매수로 포지션을 미리 만들어둔다 (즉시 체결)
     buy_broker = FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=70_000))
-    buy_facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=buy_broker)
+    buy_facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=buy_broker)
     await buy_facade.submit_order(symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-buy")
 
     # 매도 주문은 접수만 확인됨
     sell_submit_broker = FakeBroker(OrderResult(broker_order_id="b2", status="accepted"))
-    sell_facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=sell_submit_broker)
+    sell_facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=sell_submit_broker)
     sell_order = await sell_facade.submit_order(
         symbol="005930", side="sell", asset_class="kr_stock", quantity=10, client_order_id="cid-sell"
     )
@@ -383,7 +400,7 @@ async def test_poll_and_apply_fill_engages_kill_switch_when_late_confirmed_sell_
             OrderResult(broker_order_id="b2", status="filled", filled_quantity=10, avg_fill_price=50_000)
         ],
     )
-    poll_facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=poll_broker)
+    poll_facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=poll_broker)
     await poll_facade.poll_and_apply_fill(sell_order)
 
     assert await kill_switch.is_engaged() is True
@@ -396,7 +413,7 @@ async def test_buy_without_position_limit_is_refused_before_broker(orders, posit
     """한도를 모르는 매수는 내보내지 않는다 (전략을 못 찾은 경우 등 — 실패 시 안전한 쪽)."""
     guard = RiskGuard(kill_switch=kill_switch)
     broker = FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=1, avg_fill_price=100))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     with pytest.raises(RiskLimitExceededError):
         await facade.submit_order(symbol="005930", side="buy", asset_class="kr_stock", quantity=1)
@@ -409,7 +426,7 @@ async def test_buy_refused_when_existing_position_plus_request_exceeds_limit(ord
     guard = RiskGuard(kill_switch=kill_switch)
     await positions.upsert(Position(asset_class="kr_stock", symbol="005930", quantity=10, avg_entry_price=70_000))
     broker = FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=1, avg_fill_price=70_000))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     with pytest.raises(RiskLimitExceededError):
         await facade.submit_order(
@@ -423,7 +440,7 @@ async def test_buy_refused_when_open_buy_orders_plus_request_exceed_limit(orders
     """접수만 되고 아직 체결 전인 매수(포지션에 안 잡힘)도 한도 계산에 넣어야 한다."""
     guard = RiskGuard(kill_switch=kill_switch)
     accepted_broker = FakeBroker(OrderResult(broker_order_id="b1", status="accepted"))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=accepted_broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=accepted_broker)
     await facade.submit_order(
         symbol="005930", side="buy", asset_class="kr_stock", quantity=10, max_position_size=10,
         client_order_id="cid-open",
@@ -442,7 +459,7 @@ async def test_buy_within_limit_counts_existing_position(orders, positions, kill
     guard = RiskGuard(kill_switch=kill_switch)
     await positions.upsert(Position(asset_class="kr_stock", symbol="005930", quantity=4, avg_entry_price=70_000))
     broker = FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=6, avg_fill_price=70_000))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     order = await facade.submit_order(
         symbol="005930", side="buy", asset_class="kr_stock", quantity=6, max_position_size=10
@@ -456,7 +473,7 @@ async def test_sell_more_than_held_is_refused_before_broker(orders, positions, k
     guard = RiskGuard(kill_switch=kill_switch)
     await positions.upsert(Position(asset_class="kr_stock", symbol="005930", quantity=3, avg_entry_price=70_000))
     broker = FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=5, avg_fill_price=70_000))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     with pytest.raises(RiskLimitExceededError):
         await facade.submit_order(symbol="005930", side="sell", asset_class="kr_stock", quantity=5)
@@ -467,7 +484,7 @@ async def test_sell_more_than_held_is_refused_before_broker(orders, positions, k
 async def test_sell_without_position_is_refused_before_broker(orders, positions, kill_switch):
     guard = RiskGuard(kill_switch=kill_switch)
     broker = FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=1, avg_fill_price=70_000))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     with pytest.raises(RiskLimitExceededError):
         await facade.submit_order(symbol="005930", side="sell", asset_class="kr_stock", quantity=1)
@@ -491,7 +508,7 @@ async def _submit_buy(facade, cid="cid-x"):
 async def test_unknown_broker_outcome_marks_order_unknown_and_is_never_resent(orders, positions, kill_switch, error):
     guard = RiskGuard(kill_switch=kill_switch)
     broker = FakeBroker(error)
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     with pytest.raises(BrokerOrderStateUnknownError):
         await _submit_buy(facade, "cid-unknown")
@@ -509,7 +526,7 @@ async def test_unknown_broker_outcome_marks_order_unknown_and_is_never_resent(or
 async def test_definite_broker_failure_marks_order_rejected(orders, positions, kill_switch):
     guard = RiskGuard(kill_switch=kill_switch)
     broker = FakeBroker(BrokerAPIError("connect error"))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     with pytest.raises(BrokerAPIError):
         await _submit_buy(facade, "cid-rejected")
@@ -522,7 +539,7 @@ async def test_adapter_refusing_before_send_marks_order_rejected(orders, positio
     확실하므로 UNKNOWN(종목 차단)이 아니라 REJECTED로 남아야 한다."""
     guard = RiskGuard(kill_switch=kill_switch)
     broker = FakeBroker(NotImplementedError("Upbit has no paper server"))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     with pytest.raises(NotImplementedError):
         await _submit_buy(facade, "cid-upbit-paper")
@@ -540,7 +557,7 @@ async def test_existing_pending_order_is_not_resent(orders, positions, kill_swit
         )
     )
     broker = FakeBroker(OrderResult(broker_order_id="b1", status="accepted"))
-    facade = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=broker)
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=broker)
 
     order = await _submit_buy(facade, "cid-crashed")
 
@@ -550,7 +567,7 @@ async def test_existing_pending_order_is_not_resent(orders, positions, kill_swit
 
 async def test_unknown_order_counts_toward_position_limit(orders, positions, kill_switch):
     guard = RiskGuard(kill_switch=kill_switch)
-    facade = OrderExecutionFacade(
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), 
         orders=orders, positions=positions, risk_guard=guard, broker=FakeBroker(BrokerOrderStateUnknownError("t"))
     )
     with pytest.raises(BrokerOrderStateUnknownError):
@@ -560,7 +577,7 @@ async def test_unknown_order_counts_toward_position_limit(orders, positions, kil
         )
 
     ok_broker = FakeBroker(OrderResult(broker_order_id="b2", status="accepted"))
-    facade2 = OrderExecutionFacade(orders=orders, positions=positions, risk_guard=guard, broker=ok_broker)
+    facade2 = OrderExecutionFacade(uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, broker=ok_broker)
     with pytest.raises(RiskLimitExceededError):
         await facade2.submit_order(
             symbol="005930", side="buy", asset_class="kr_stock", quantity=1, max_position_size=10,
@@ -593,7 +610,7 @@ async def test_overlapping_polls_apply_the_same_fill_only_once(orders, positions
     """M3: 폴링 두 개가 같은 주문의 이전 filled_quantity(0)를 읽은 뒤 둘 다 10주 체결을 확인해도,
     포지션에는 10주만 반영돼야 한다 (먼저 갱신한 쪽만 반영, 나머지는 건너뜀)."""
     guard = RiskGuard(kill_switch=kill_switch)
-    facade = OrderExecutionFacade(
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), 
         orders=orders, positions=positions, risk_guard=guard,
         broker=FakeBroker(OrderResult(broker_order_id="b1", status="accepted")),
     )
@@ -605,7 +622,7 @@ async def test_overlapping_polls_apply_the_same_fill_only_once(orders, positions
     seen_by_task_b = _detached_copy(order)
 
     def poller() -> OrderExecutionFacade:
-        return OrderExecutionFacade(
+        return OrderExecutionFacade(uow=InMemoryUnitOfWork(), 
             orders=orders, positions=positions, risk_guard=guard,
             broker=FakeBroker(
                 OrderResult(broker_order_id="b1", status="accepted"),
@@ -627,7 +644,7 @@ async def test_fill_rejection_and_unknown_are_notified(orders, positions, kill_s
     guard = RiskGuard(kill_switch=kill_switch)
 
     def facade(result) -> OrderExecutionFacade:
-        return OrderExecutionFacade(
+        return OrderExecutionFacade(uow=InMemoryUnitOfWork(), 
             orders=orders, positions=positions, risk_guard=guard, broker=FakeBroker(result), notifier=notifier
         )
 
@@ -652,7 +669,7 @@ async def test_notification_failure_does_not_break_order_processing(orders, posi
         async def notify(self, event_type: str, message: str) -> None:
             raise ConnectionError("redis down")
 
-    facade = OrderExecutionFacade(
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), 
         orders=orders, positions=positions, risk_guard=RiskGuard(kill_switch=kill_switch),
         broker=FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=1, avg_fill_price=1)),
         notifier=BrokenNotifier(),
@@ -671,14 +688,14 @@ async def test_later_partial_fill_is_settled_at_its_own_price_not_the_cumulative
     수정 전: 6주를 71,200원으로 반영해 평단가가 70,720원이 됐다 (실제 71,200원).
     """
     guard = RiskGuard(kill_switch=kill_switch)
-    facade = OrderExecutionFacade(
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), 
         orders=orders, positions=positions, risk_guard=guard,
         broker=FakeBroker(OrderResult(broker_order_id="b1", status="accepted")),
     )
     order = await facade.submit_order(
         symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-avg"
     )
-    poll = OrderExecutionFacade(
+    poll = OrderExecutionFacade(uow=InMemoryUnitOfWork(), 
         orders=orders, positions=positions, risk_guard=guard,
         broker=FakeBroker(
             OrderResult(broker_order_id="b1", status="accepted"),
@@ -703,14 +720,14 @@ async def test_later_partial_sell_fill_records_pnl_at_its_own_price(orders, posi
         Position(trading_mode="paper", asset_class="kr_stock", symbol="005930", quantity=10, avg_entry_price=70_000)
     )
     guard = RiskGuard(kill_switch=kill_switch, daily_pnl=daily_pnl, daily_loss_limit_krw=1_000_000)
-    facade = OrderExecutionFacade(
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), 
         orders=orders, positions=positions, risk_guard=guard,
         broker=FakeBroker(OrderResult(broker_order_id="s1", status="accepted")),
     )
     order = await facade.submit_order(
         symbol="005930", side="sell", asset_class="kr_stock", quantity=10, client_order_id="cid-sell-avg"
     )
-    poll = OrderExecutionFacade(
+    poll = OrderExecutionFacade(uow=InMemoryUnitOfWork(), 
         orders=orders, positions=positions, risk_guard=guard,
         broker=FakeBroker(
             OrderResult(broker_order_id="s1", status="accepted"),
@@ -724,3 +741,88 @@ async def test_later_partial_sell_fill_records_pnl_at_its_own_price(orders, posi
     order = await poll.poll_and_apply_fill(order)
 
     assert await daily_pnl.get_today_realized_pnl() == pytest.approx(16_000)
+
+
+async def test_fill_is_committed_once_and_rolled_back_without_side_effects_when_position_write_fails(
+    orders, kill_switch, daily_pnl, notifier
+):
+    """체결 반영은 커밋 한 번으로 확정한다. 포지션 쓰기가 실패하면 롤백하고, 손익 기록·체결 알림은 하지 않는다."""
+
+    class FailingPositions(InMemoryPositionRepository):
+        async def upsert(self, position: Position) -> Position:
+            raise RuntimeError("db connection lost")
+
+    await orders.add(
+        Order(client_order_id="cid-uow", asset_class="kr_stock", symbol="005930", side="sell", order_type="market",
+              quantity=10, status=OrderStatus.ACCEPTED, filled_quantity=0.0, trading_mode="paper", broker_order_id="b1")
+    )
+    positions = FailingPositions()
+    positions._positions_by_symbol["005930"] = Position(
+        trading_mode="paper", asset_class="kr_stock", symbol="005930", quantity=10, avg_entry_price=70_000
+    )
+    uow = InMemoryUnitOfWork()
+    facade = OrderExecutionFacade(
+        uow=uow, orders=orders, positions=positions,
+        risk_guard=RiskGuard(kill_switch=kill_switch, daily_pnl=daily_pnl, daily_loss_limit_krw=1_000_000),
+        broker=FakeBroker(OrderResult(broker_order_id="b1", status="accepted"),
+                          fill_status_results=[OrderResult(broker_order_id="b1", status="filled",
+                                                           filled_quantity=10, avg_fill_price=60_000)]),
+        notifier=notifier,
+    )
+    order = await orders.get_by_client_order_id("cid-uow")
+    with pytest.raises(RuntimeError):
+        await facade.poll_and_apply_fill(order)
+
+    assert (uow.commits, uow.rollbacks) == (0, 1)
+    assert await daily_pnl.get_today_realized_pnl() == 0
+    assert not [e for e in notifier.events if e[0] == "order_filled"]
+
+
+class RecordingMetrics:
+    def __init__(self) -> None:
+        self.counters: list[tuple[str, dict]] = []
+        self.observed: list[tuple[str, float, dict]] = []
+
+    async def incr(self, name: str, amount: float = 1, **labels: str) -> None:
+        self.counters.append((name, labels))
+
+    async def observe(self, name: str, value: float, **labels: str) -> None:
+        self.observed.append((name, value, labels))
+
+
+async def test_order_outcomes_and_fills_are_counted(orders, positions, kill_switch):
+    metrics = RecordingMetrics()
+    guard = RiskGuard(kill_switch=kill_switch)
+    filled = OrderExecutionFacade(
+        uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, metrics=metrics,
+        broker=FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=70_000)),
+    )
+    await filled.submit_order(symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock",
+                              quantity=10, client_order_id="cid-m1")
+    rejected = OrderExecutionFacade(
+        uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, metrics=metrics,
+        broker=FakeBroker(BrokerAPIError("rt_cd=1")),
+    )
+    with pytest.raises(BrokerAPIError):
+        await rejected.submit_order(symbol="000660", side="buy", max_position_size=1_000, asset_class="kr_stock",
+                                    quantity=1, client_order_id="cid-m2")
+
+    assert ("orders_total", {"mode": "paper", "side": "buy", "outcome": "filled"}) in metrics.counters
+    assert ("orders_total", {"mode": "paper", "side": "buy", "outcome": "rejected"}) in metrics.counters
+    assert ("order_fills_total", {"mode": "paper", "side": "buy"}) in metrics.counters
+    assert [name for name, _, _ in metrics.observed] == ["order_broker_seconds", "order_broker_seconds"]
+
+
+async def test_order_events_are_logged_with_structured_fields(orders, positions, kill_switch, caplog):
+    caplog.set_level("INFO", logger="app.features.trading.facade")
+    facade = OrderExecutionFacade(
+        uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=RiskGuard(kill_switch=kill_switch),
+        broker=FakeBroker(OrderResult(broker_order_id="b1", status="accepted")),
+    )
+    await facade.submit_order(symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock",
+                              quantity=10, client_order_id="cid-log")
+    events = [r for r in caplog.records if getattr(r, "event", None) == "order_submitted"]
+    assert len(events) == 1
+    assert (events[0].client_order_id, events[0].symbol, events[0].status, events[0].trading_mode) == (
+        "cid-log", "005930", "accepted", "paper"
+    )

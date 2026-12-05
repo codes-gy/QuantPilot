@@ -15,7 +15,7 @@ from app.features.broker.kis.client import KISBrokerAdapter
 from app.features.risk.guard import RiskGuard
 from app.features.trading.facade import OrderExecutionFacade
 from app.features.trading.models import Order, OrderStatus
-from tests.features.test_order_execution_facade import InMemoryOrderRepository, InMemoryPositionRepository
+from tests.features.test_order_execution_facade import InMemoryOrderRepository, InMemoryPositionRepository, InMemoryUnitOfWork
 
 TODAY = date(2026, 12, 7)  # 월요일
 # 주문 시각은 UTC naive로 저장된다 (Order.created_at default=datetime.utcnow).
@@ -127,7 +127,7 @@ async def test_rejected_kis_order_releases_the_symbol_for_new_signals(kill_switc
               quantity=10, status=OrderStatus.ACCEPTED, filled_quantity=0.0, trading_mode="paper",
               broker_order_id="91252:0000117057", created_at=ORDERED_TODAY_UTC)
     )
-    facade = OrderExecutionFacade(
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), 
         orders=orders, positions=positions, risk_guard=RiskGuard(kill_switch=kill_switch),
         broker=_adapter([_row(rjct_qty="10", rmn_qty="0")]),
     )

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import TradingMode
 from app.features.trading.models import Order, OrderStatus, Position
-from app.features.trading.ports import OrderRepository, PositionRepository
+from app.features.trading.ports import OrderRepository, PositionRepository, TradingUnitOfWork
 
 _NON_FINAL_STATUSES = (
     OrderStatus.PENDING,
@@ -107,7 +107,8 @@ class SqlAlchemyOrderRepository(OrderRepository):
             )
             .execution_options(synchronize_session=False)
         )
-        await self._db.commit()
+        # 커밋하지 않는다: 이 UPDATE가 잡은 행 잠금은 포지션 변경과 함께 커밋될 때까지 유지돼서,
+        # 겹친 폴링은 그동안 기다렸다가 0행이 된다 (TradingUnitOfWork.commit()).
         await self._db.refresh(order)
         return result.rowcount == 1
 
@@ -120,6 +121,11 @@ class SqlAlchemyOrderRepository(OrderRepository):
     async def update(self, order: Order) -> Order:
         await self._db.commit()
         await self._db.refresh(order)
+        return order
+
+    async def stage(self, order: Order) -> Order:
+        self._db.add(order)
+        await self._db.flush()
         return order
 
 
@@ -144,8 +150,7 @@ class SqlAlchemyPositionRepository(PositionRepository):
         existing = await self.get_by_symbol(position.symbol)
         if existing is None:
             self._db.add(position)
-        await self._db.commit()
-        await self._db.refresh(existing or position)
+        await self._db.flush()
         return existing or position
 
     async def list_all(self) -> list[Position]:
@@ -157,3 +162,16 @@ class SqlAlchemyPositionRepository(PositionRepository):
             .order_by(Position.symbol.asc())
         )
         return list(result.scalars().all())
+
+
+class SqlAlchemyTradingUnitOfWork(TradingUnitOfWork):
+    """같은 AsyncSession을 쓰는 주문·포지션 저장소의 변경을 한 번에 커밋한다."""
+
+    def __init__(self, db: AsyncSession) -> None:
+        self._db = db
+
+    async def commit(self) -> None:
+        await self._db.commit()
+
+    async def rollback(self) -> None:
+        await self._db.rollback()
