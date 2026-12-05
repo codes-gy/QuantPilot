@@ -15,6 +15,7 @@ from app.core.async_runner import run_async
 from app.core.config import get_settings
 from app.core.exceptions import BrokerAPIError
 from app.core.logging import get_logger
+from app.core.metrics import RedisOrderMetrics
 from app.db.redis import get_redis
 from app.db.session import AsyncSessionLocal
 from app.features.broker.base import AssetClass
@@ -78,6 +79,7 @@ async def _submit_order(
             broker=get_broker_adapter(AssetClass(asset_class)),
             uow=SqlAlchemyTradingUnitOfWork(db),
             notifier=get_notification_service(),
+            metrics=RedisOrderMetrics(),
         )
         order = await facade.submit_order(
             symbol=symbol,
@@ -159,6 +161,7 @@ async def _poll_pending_order_fills() -> int:
                     broker=get_broker_adapter(AssetClass(asset_class)),
                     uow=SqlAlchemyTradingUnitOfWork(db),
                     notifier=get_notification_service(),
+                    metrics=RedisOrderMetrics(),
                 )
             return facades[asset_class]
 

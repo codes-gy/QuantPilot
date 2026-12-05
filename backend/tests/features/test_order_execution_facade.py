@@ -776,3 +776,53 @@ async def test_fill_is_committed_once_and_rolled_back_without_side_effects_when_
     assert (uow.commits, uow.rollbacks) == (0, 1)
     assert await daily_pnl.get_today_realized_pnl() == 0
     assert not [e for e in notifier.events if e[0] == "order_filled"]
+
+
+class RecordingMetrics:
+    def __init__(self) -> None:
+        self.counters: list[tuple[str, dict]] = []
+        self.observed: list[tuple[str, float, dict]] = []
+
+    async def incr(self, name: str, amount: float = 1, **labels: str) -> None:
+        self.counters.append((name, labels))
+
+    async def observe(self, name: str, value: float, **labels: str) -> None:
+        self.observed.append((name, value, labels))
+
+
+async def test_order_outcomes_and_fills_are_counted(orders, positions, kill_switch):
+    metrics = RecordingMetrics()
+    guard = RiskGuard(kill_switch=kill_switch)
+    filled = OrderExecutionFacade(
+        uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, metrics=metrics,
+        broker=FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=70_000)),
+    )
+    await filled.submit_order(symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock",
+                              quantity=10, client_order_id="cid-m1")
+    rejected = OrderExecutionFacade(
+        uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=guard, metrics=metrics,
+        broker=FakeBroker(BrokerAPIError("rt_cd=1")),
+    )
+    with pytest.raises(BrokerAPIError):
+        await rejected.submit_order(symbol="000660", side="buy", max_position_size=1_000, asset_class="kr_stock",
+                                    quantity=1, client_order_id="cid-m2")
+
+    assert ("orders_total", {"mode": "paper", "side": "buy", "outcome": "filled"}) in metrics.counters
+    assert ("orders_total", {"mode": "paper", "side": "buy", "outcome": "rejected"}) in metrics.counters
+    assert ("order_fills_total", {"mode": "paper", "side": "buy"}) in metrics.counters
+    assert [name for name, _, _ in metrics.observed] == ["order_broker_seconds", "order_broker_seconds"]
+
+
+async def test_order_events_are_logged_with_structured_fields(orders, positions, kill_switch, caplog):
+    caplog.set_level("INFO", logger="app.features.trading.facade")
+    facade = OrderExecutionFacade(
+        uow=InMemoryUnitOfWork(), orders=orders, positions=positions, risk_guard=RiskGuard(kill_switch=kill_switch),
+        broker=FakeBroker(OrderResult(broker_order_id="b1", status="accepted")),
+    )
+    await facade.submit_order(symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock",
+                              quantity=10, client_order_id="cid-log")
+    events = [r for r in caplog.records if getattr(r, "event", None) == "order_submitted"]
+    assert len(events) == 1
+    assert (events[0].client_order_id, events[0].symbol, events[0].status, events[0].trading_mode) == (
+        "cid-log", "005930", "accepted", "paper"
+    )

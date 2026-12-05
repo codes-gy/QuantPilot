@@ -8,7 +8,9 @@ trading/tasks.py의 Celery task는 이 파사드 하나만 호출한다 — 리�
 포트(OrderRepository, PositionRepository, RiskGuard, BrokerAdapter)에만 의존한다.
 """
 
+import time
 import uuid
+from typing import Protocol
 
 from app.core.exceptions import BrokerAPIError, BrokerOrderStateUnknownError, RiskLimitExceededError
 from app.core.logging import get_logger
@@ -19,6 +21,22 @@ from app.features.trading.models import Order, OrderStatus, Position
 from app.features.trading.ports import OrderRepository, PositionRepository, TradingUnitOfWork
 
 logger = get_logger(__name__)
+
+
+class OrderMetrics(Protocol):
+    """주문 처리 지표 (app.core.metrics.RedisOrderMetrics). 실패해도 예외를 올리지 않아야 한다."""
+
+    async def incr(self, name: str, amount: float = 1, **labels: str) -> None: ...
+
+    async def observe(self, name: str, value: float, **labels: str) -> None: ...
+
+
+class _NoMetrics:
+    async def incr(self, name: str, amount: float = 1, **labels: str) -> None:
+        return None
+
+    async def observe(self, name: str, value: float, **labels: str) -> None:
+        return None
 
 
 def _incremental_fill_price(
@@ -54,6 +72,7 @@ class OrderExecutionFacade:
         broker: BrokerAdapter,
         uow: TradingUnitOfWork,
         notifier: NotificationService | None = None,
+        metrics: OrderMetrics | None = None,
     ) -> None:
         # uow: 체결 반영(주문 행 + 포지션)을 한 트랜잭션으로 확정한다. 필수 인자다 — 빠뜨리면
         # 포지션 변경이 커밋되지 않거나 주문 행과 따로 커밋될 수 있어서 기본값을 두지 않는다.
@@ -62,6 +81,7 @@ class OrderExecutionFacade:
         self._risk_guard = risk_guard
         self._broker = broker
         self._uow = uow
+        self._metrics: OrderMetrics = metrics or _NoMetrics()
         self._notifier = notifier
 
     async def _notify(self, event_type: str, order: Order, detail: str = "") -> None:
@@ -146,6 +166,7 @@ class OrderExecutionFacade:
         #      (NotImplementedError: Upbit 어댑터가 paper 모드에서 전송 전에 던진다)
         #    - 접수 여부를 모름(BrokerOrderStateUnknownError, 예상 못 한 예외) -> UNKNOWN
         #      UNKNOWN 주문은 has_open_order에 계속 잡혀 같은 종목 신규 주문을 막는다.
+        started = time.monotonic()
         try:
             result = await self._broker.place_order(
                 OrderRequest(
@@ -158,16 +179,20 @@ class OrderExecutionFacade:
                 )
             )
         except BrokerOrderStateUnknownError:
+            await self._record_submit(order, "unknown", started)
             await self._mark_unknown(order)
             raise
         except (BrokerAPIError, RiskLimitExceededError, NotImplementedError) as exc:
+            await self._record_submit(order, "rejected", started, reason=str(exc))
             order.status = OrderStatus.REJECTED
             await self._orders.update(order)
             await self._notify("order_rejected", order, str(exc))
             raise
         except Exception as exc:
+            await self._record_submit(order, "unknown", started, reason=repr(exc))
             await self._mark_unknown(order)
             raise BrokerOrderStateUnknownError(f"unexpected error while placing order: {exc!r}") from exc
+        await self._record_submit(order, str(result.status), started)
 
         # 5. 결과 반영 + 6. 체결분만큼 포지션 갱신 — 한 트랜잭션으로 확정한다. 중간에 실패하면
         #    둘 다 사라지고 주문 행은 브로커 호출 전 기록(PENDING, 주문번호 없음)으로 남아 그 종목을
@@ -202,6 +227,28 @@ class OrderExecutionFacade:
             )
 
         return order
+
+    async def _record_submit(self, order: Order, outcome: str, started: float, reason: str | None = None) -> None:
+        """브로커 제출 결과를 구조화 로그와 지표로 남긴다 (event=order_submitted)."""
+        elapsed = time.monotonic() - started
+        logger.info(
+            "order %s submitted: %s",
+            order.client_order_id, outcome,
+            extra={
+                "event": "order_submitted",
+                "client_order_id": order.client_order_id,
+                "trading_mode": order.trading_mode,
+                "asset_class": order.asset_class,
+                "symbol": order.symbol,
+                "side": order.side,
+                "quantity": order.quantity,
+                "status": outcome,
+                "broker_ms": round(elapsed * 1000, 1),
+                **({"reason": reason} if reason else {}),
+            },
+        )
+        await self._metrics.incr("orders_total", mode=order.trading_mode, side=order.side, outcome=outcome)
+        await self._metrics.observe("order_broker_seconds", elapsed, mode=order.trading_mode)
 
     async def _rollback_quietly(self) -> None:
         try:
@@ -341,6 +388,22 @@ class OrderExecutionFacade:
         일일 손익은 Redis라 DB 트랜잭션에 들어가지 않는다. 커밋 직후 이 사이에 프로세스가 죽으면
         그 체결의 손익은 일일 합계에서 빠진다 (알려진 한계 — docs/adr/0015 참고).
         """
+        logger.info(
+            "order %s fill recorded: %s @ %s",
+            order.client_order_id, filled_quantity, fill_price,
+            extra={
+                "event": "order_fill_recorded",
+                "client_order_id": order.client_order_id,
+                "trading_mode": order.trading_mode,
+                "symbol": order.symbol,
+                "side": order.side,
+                "filled_quantity": filled_quantity,
+                "fill_price": fill_price,
+                "realized_pnl": realized_pnl,
+                "status": str(order.status),
+            },
+        )
+        await self._metrics.incr("order_fills_total", mode=order.trading_mode, side=order.side)
         await self._notify("order_filled", order, f"체결 {filled_quantity:g} @ {fill_price:,.0f}")
         if order.side == "sell" and realized_pnl != 0.0:
             await self._risk_guard.record_fill_pnl(realized_pnl)
