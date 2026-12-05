@@ -6,7 +6,7 @@
 
 - 단일 사용자 프로젝트 (다중 테넌트 SaaS 아님) — 인증은 앱 접근 제어 수준으로 단순화
 - 1차 연동 브로커: 한국투자증권 KIS Developers (국내 주식, REST + WebSocket)
-- 2차 연동 예정: Upbit (코인, REST + 공개 WebSocket) — 이를 위해 브로커 계층을 자산군 공용 인터페이스로 설계
+- 2차 연동 브로커: Upbit (코인, REST + 공개 WebSocket) — 어댑터는 구현됨(실계좌 미검증). Upbit은 모의투자 서버가 없어 paper 모드는 시뮬레이션 체결을 쓴다. 이를 위해 브로커 계층을 자산군 공용 인터페이스로 설계
 - Task Queue: Celery + Redis
 - 배포: 로컬 Docker Compose (클라우드 배포는 이후 단계)
 
@@ -62,24 +62,25 @@ flowchart LR
 
 ## 4. 데이터 흐름
 
-1. **시세 수집**: `ingestor`가 KIS/Upbit WebSocket을 구독해 틱을 수신 → `market_data/cache.py`를 통해 Redis에 `price:{asset_class}:{symbol}` 키로 캐싱하고 동일 채널에 publish
-2. **전략 평가**: `strategy-runner`가 Redis pub/sub을 구독 → 틱이 들어올 때마다 해당 심볼을 감시하는 활성 전략만 `strategy/engine.py`로 평가 (이동평균 교차, 가격 임계값 등 규칙 기반)
-3. **리스크 체크**: 러너는 매 틱 손절 조건을 평가해 매도 신호를 내고, 신호 단계에서 포지션 한도를 사전 점검한다. 실제 주문 직전에는 워커의 `OrderExecutionFacade`가 `risk/guard.py`의 `RiskGuard`로 kill switch 확인, 포지션 한도(보유 수량 + 미체결 매수 + 이번 수량, 실행 시점의 활성 전략 설정 기준)와 매도 수량(보유 수량 이내)을 다시 확인한다
-4. **주문 실행**: 통과한 신호는 `trading/tasks.py`의 Celery task로 위임 → `broker/factory.py`가 `TRADING_MODE`(paper/live)에 따라 KIS 또는 Upbit 어댑터를 선택해 실제 주문 API 호출 → 결과를 `orders` 테이블에 기록
-5. **클라이언트 갱신**: FastAPI가 `/ws/live`로 시세/주문 상태 변경을 Flutter 앱에 릴레이 (KIS/Upbit WebSocket과는 별개의, 백엔드가 팬아웃하는 채널)
+1. **시세 수집**: `ingestor`가 KIS/Upbit WebSocket을 구독해 틱을 수신 → `market_data/redis_cache.py`(`PriceCachePort` 구현)를 통해 Redis에 `price:{asset_class}:{symbol}` 키로 캐싱하고 동일 채널에 publish
+2. **전략 평가**: `strategy-runner`가 Redis pub/sub을 구독 → 틱이 들어올 때마다 해당 심볼을 감시하는 활성 전략만 `strategy/engine.py`로 평가 (이동평균 교차, 가격 임계값 등 규칙 기반). 포지션이 종목당 하나라 한 종목에는 활성 전략을 하나만 둔다 — 켜기 API가 409로 막고, 그래도 둘 이상이면 러너가 그 종목을 평가하지 않는다 ([ADR 0011](./docs/adr/0011-one-active-strategy-per-symbol.md))
+3. **리스크 체크**: 러너는 매 틱 손절 조건을 평가해 매도 신호를 낸다 (손절 → 청산 규칙 → 진입 규칙 순서, 쿨다운·미체결 주문 확인 후 제출). 포지션 한도는 주문 직전에 워커의 `OrderExecutionFacade`가 `risk/guard.py`의 `RiskGuard`로 kill switch 확인, 포지션 한도(보유 수량 + 미체결 매수 + 이번 수량, 실행 시점의 활성 전략 설정 기준)와 매도 수량(보유 수량 이내)을 다시 확인한다
+4. **주문 실행**: 통과한 신호는 `trading/tasks.py`의 Celery task로 위임 → `broker/factory.py`가 `TRADING_MODE`(paper/live)와 자산군에 따라 어댑터를 선택(KIS 모의/실전, Upbit 실전, paper 코인은 시뮬레이션 체결) → 결과를 `orders` 테이블에 기록. KIS처럼 접수와 체결이 분리된 브로커는 celery-beat가 10초마다 체결을 확인한다 (단일 실행 락 + 주문 행 조건부 갱신, [ADR 0012](./docs/adr/0012-single-flight-fill-poll-with-conditional-update.md))
+5. **클라이언트 갱신**: 알림(주문 체결/거부/확인 필요 등)은 어느 프로세스에서 생기든 Redis Pub/Sub `channel:notifications`로 발행되고, API 프로세스의 릴레이가 구독해 `/ws/live?token=<JWT>`에 연결된 Flutter 앱으로 보낸다 ([ADR 0014](./docs/adr/0014-relay-notifications-through-redis-pubsub.md)). 시세 틱은 아직 `/ws/live`로 릴레이하지 않는다
 6. **이력 저장**: 체결 이력과 시세 캔들은 PostgreSQL에 저장 — 추후 백테스트/분석에 재사용 (대용량화 시 TimescaleDB 확장 도입 권장)
 
 ## 5. 안전장치 설계
 
 - **Live 모드 기동 검사**: `TRADING_MODE=live`인데 `SECRET_KEY`가 기본값이거나 `KIS_LIVE_*`가 비어 있으면 `Settings.assert_safe_to_start()`가 기동을 거부한다. api(`app/main.py`)뿐 아니라 celery-worker·celery-beat(`app/celery_app.py`), strategy-runner, ingestor도 시작할 때 같은 검사를 거친다.
 
-- **모의/실전 분리**: `TRADING_MODE` 환경변수(paper/live)가 유일한 스위치이며 브로커 선택은 `broker/factory.py` 한 곳에서만 분기한다. 데이터도 모드별로 나뉜다: `positions`는 `(trading_mode, symbol)` 단위로 유일하고, `SqlAlchemyOrderRepository`/`SqlAlchemyPositionRepository`는 생성 시 모드를 필수로 받아 그 모드의 행만 읽고 쓴다 (미체결 주문 확인, 체결 폴링 대상, 대시보드 조회 포함). 일일 실현손익 Redis 키도 `daily_pnl:{mode}:{KST 날짜}`로 나뉜다. KIS는 모의투자 전용 서버·자격증명이 별도로 존재하고, Upbit은 모의투자 서버가 없어 `paper` 모드에서는 실제 API를 호출하지 않고 리스크 가드의 시뮬레이션 체결 경로를 사용하도록 강제한다 (`broker/upbit/client.py`의 `_require_live`).
+- **모의/실전 분리**: `TRADING_MODE` 환경변수(paper/live)가 유일한 스위치이며 브로커 선택은 `broker/factory.py` 한 곳에서만 분기한다. 데이터도 모드별로 나뉜다: `positions`는 `(trading_mode, symbol)` 단위로 유일하고, `SqlAlchemyOrderRepository`/`SqlAlchemyPositionRepository`는 생성 시 모드를 필수로 받아 그 모드의 행만 읽고 쓴다 (미체결 주문 확인, 체결 폴링 대상, 대시보드 조회 포함). 일일 실현손익 Redis 키도 `daily_pnl:{mode}:{KST 날짜}`로 나뉜다. KIS는 모의투자 전용 서버·자격증명이 별도로 존재하고, Upbit은 모의투자 서버가 없어 `paper` 모드에서는 팩토리가 `broker/upbit/paper.py`의 시뮬레이션 어댑터를 돌려준다. 이 어댑터는 Upbit 주문 API를 호출하지 않고 시세 캐시의 최신가(+수수료 0.05% 가정)로 즉시 체결 결과를 만들며, 최신가가 없으면 주문을 거부한다. 실제 Upbit 어댑터도 `live=False`이면 주문 API 호출 전에 `NotImplementedError`로 막는다 (`broker/upbit/client.py`의 `_require_live`, 이중 방어).
 - **비상 정지(kill switch)**: Redis의 `kill_switch:global` 키 하나로 전체 신규 주문을 즉시 차단. 앱 대시보드에 상시 노출되는 버튼 → `POST /risk/kill-switch/engage` → 이후 모든 주문 경로(`RiskGuard.assert_can_trade`)가 이 값을 먼저 확인한다.
 - **손절/포지션 한도**: 손절(`stop_loss_pct`)은 러너가 `RiskGuard.check_stop_loss`로 매 틱 평가해 매도 신호를 만든다. 포지션 한도(`max_position_size`)는 주문 직전 `OrderExecutionFacade`가 `RiskGuard.check_position_size`로 다시 확인한다 — 전략이 없거나 활성 상태가 아니어서 한도를 모르면 매수를 거부하고, 보유 수량보다 많은 매도도 거부한다. 거부되면 `RiskLimitExceededError`가 나고 브로커는 호출되지 않는다.
 - **일일 손실 한도**: 전략별 손절과는 별개로, 계좌 전체 기준 상위 서킷브레이커. 매도 체결마다 실현손익을 `DailyPnlRepository`(Redis, KST 날짜 기준 자동 리셋)에 누적하고, `DAILY_LOSS_LIMIT_KRW`를 넘으면 `RiskGuard`가 kill switch를 자동 발동한다 — 그 뒤로는 기존 kill switch 경로가 모든 신규 주문을 그대로 차단한다.
 - **Kill switch 감사 로그**: kill switch on/off 상태 자체는 Redis(`KillSwitchRepository`)에 있지만, "언제 왜 발동됐는지"는 별도로 Postgres(`KillSwitchAuditLogRepository`)에 영구 기록한다 — 알림을 놓쳐도 나중에 이력을 되짚어볼 수 있다.
 - **멱등성과 결과 불명 주문**: 모든 주문은 `client_order_id`를 미리 발급하고(`Order.client_order_id` unique 제약), 같은 키로 다시 들어온 주문은 상태와 무관하게 브로커로 다시 보내지 않는다. KIS order-cash에는 이 키를 실어 보낼 필드가 없어 브로커 쪽 멱등성은 없다 — 그래서 주문 task는 자동 재시도하지 않는다. 브로커 응답을 못 받아 접수 여부를 모르는 주문(타임아웃, 해석 불가 응답)은 `unknown` 상태로 남고, 브로커 주문번호 없는 `pending`과 함께 사람이 정리할 때까지 같은 종목 신규 주문을 막는다 (`docs/runbook.md` 4절).
-- **자격증명 분리**: `.env`에서 paper/live 앱키·시크릿을 완전히 분리된 변수로 관리해, live 자격증명이 실수로 paper 경로에 쓰이는 것을 원천 차단한다.
+- **KIS 주문 종료 처리**: 체결 조회는 주문 기록 날짜(KST)로 하고, 거부(`rjct_qty`)는 `rejected`, 취소 확인과 지난 거래일의 미체결 잔량은 `cancelled`로 닫아 종목 차단을 푼다. 지난 날짜로 조회해도 주문이 없으면 추측하지 않고 `unknown`으로 남긴다 ([ADR 0013](./docs/adr/0013-close-kis-orders-by-order-date.md)).
+- **자격증명 분리**: `.env`에서 paper/live 앱키·시크릿을 완전히 분리된 변수로 관리하고, 어느 쪽을 쓸지는 `broker/factory.py`의 `kis_credentials()` 한 곳에서만 고른다. KIS 어댑터는 자격증명을 생성자로만 받고, 토큰 갱신 task는 현재 모드의 토큰만 갱신한다.
 
 ## 6. 헥사고날 아키텍처 (포트 & 어댑터)
 
@@ -87,7 +88,7 @@ flowchart LR
 
 - **`ports.py`**: 해당 feature의 서비스/도메인 로직이 의존하는 추상 인터페이스(ABC). 저장소가
   DB인지 Redis인지, 알림 채널이 무엇인지 등은 여기서 드러나지 않는다.
-- **어댑터** (`repository.py`, `redis_repository.py`, `redis_cache.py`, `ws_channel.py` 등):
+- **어댑터** (`repository.py`, `redis_repository.py`, `redis_cache.py`, `redis_channel.py` 등):
   포트를 구체 인프라(SQLAlchemy, Redis, WebSocket)로 구현한다. 인프라를 교체하거나
   테스트용 in-memory 구현체로 바꿔도 이 파일들만 손대면 된다.
 - **`service.py`**: 애플리케이션 서비스. 생성자로 포트를 주입받아 오케스트레이션만 담당하고,
@@ -118,7 +119,7 @@ QuantPilot/
 │   │       ├── strategy/           # ports.py, repository.py, service.py, engine.py(순수 도메인), runner(상시 프로세스)
 │   │       ├── trading/            # ports.py(Order/Position), repository.py, service.py, Celery task
 │   │       ├── risk/               # ports.py(KillSwitchRepository), redis_repository.py, guard.py
-│   │       └── notification/       # ports.py(NotificationChannel), ws_channel.py, factory.py
+│   │       └── notification/       # ports.py(NotificationChannel), redis_channel.py(발행 + API 릴레이), factory.py
 │   ├── scripts/                    # 일회성 운영 스크립트 (create_user.py 등)
 │   ├── alembic/                    # DB 마이그레이션
 │   └── tests/
@@ -131,9 +132,9 @@ QuantPilot/
 
 ## 8. 다음 단계 후보
 
-- Upbit 실제 REST·WS 연동 구현 (KIS는 체결 확인 폴링까지 완료)
+- Upbit·KIS 체결 조회를 실제 계좌로 검증 (둘 다 공식 문서 기준 구현, 실계좌 미검증)
+- 시세 틱을 `/ws/live`로 릴레이 (앱의 `priceTickStreamProvider`가 기다리는 `type: price` 메시지)
 - 전략 엔진 규칙 타입 확장 (RSI, 볼린저밴드 등) 및 백테스트 모듈
 - 알림 채널 확장 (푸시 알림, 이메일)
 - 시계열 데이터 규모가 커지면 TimescaleDB 도입 검토
-- 프론트엔드(Flutter) CI 추가 (백엔드는 `.github/workflows/backend-ci.yaml`로 이미 구성됨)
 - 클라우드 인프라 구성 및 배포 자동화(CD)

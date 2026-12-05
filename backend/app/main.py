@@ -1,3 +1,8 @@
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -5,17 +10,32 @@ from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.features.account.router import router as account_router
 from app.features.market_data.router import router as market_data_router
+from app.features.notification.redis_channel import run_notification_relay
 from app.features.risk.router import router as risk_router
 from app.features.strategy.router import router as strategy_router
 from app.features.trading.router import positions_router
 from app.features.trading.router import router as trading_router
+from app.ws.manager import ws_manager
 from app.ws.router import router as ws_router
 
 configure_logging()
 settings = get_settings()
 settings.assert_safe_to_start()  # live 모드인데 기본 시크릿/빈 자격증명이면 여기서 기동을 거부한다
 
-app = FastAPI(title="QuantPilot API")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # 다른 프로세스(Celery 워커 등)가 Redis로 발행한 알림을 연결된 앱으로 전달한다.
+    relay = asyncio.create_task(run_notification_relay(ws_manager.broadcast))
+    try:
+        yield
+    finally:
+        relay.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await relay
+
+
+app = FastAPI(title="QuantPilot API", lifespan=lifespan)
 
 # Flutter 웹(PC 브라우저)은 API와 다른 포트에서 뜨므로 CORS 허용이 필요하다.
 # 모바일/데스크톱 앱은 브라우저가 아니라 CORS와 무관하다.

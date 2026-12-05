@@ -10,13 +10,17 @@ import pytest
 
 from app.core.exceptions import BrokerAPIError, BrokerOrderStateUnknownError
 from app.features.broker.base import OrderRequest
+from app.features.broker.kis.auth import KISCredentials
 from app.features.broker.kis.client import KISBrokerAdapter
 
 _ORDER = OrderRequest(symbol="005930", side="buy", order_type="market", quantity=1, client_order_id="cid-1")
 
 
+_CREDS = KISCredentials(app_key="k", app_secret="s", base_url="https://kis.test", account_no="12345678-01")
+
+
 def _adapter(handler) -> KISBrokerAdapter:
-    adapter = KISBrokerAdapter(live=True)
+    adapter = KISBrokerAdapter(live=True, credentials=_CREDS)
     adapter._http = httpx.AsyncClient(base_url="https://kis.test", transport=httpx.MockTransport(handler))
 
     async def fake_headers(tr_id: str) -> dict:

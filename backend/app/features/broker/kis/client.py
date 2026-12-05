@@ -1,8 +1,8 @@
 """한국투자증권 REST 주문/계좌 어댑터.
 
 paper(모의투자)와 live(실전투자)는 base_url, app_key/secret, TR_ID 접두어가 전부 달라
-동일 클래스를 credential 세트만 바꿔 재사용한다. live 여부는 반드시 factory.py를 통해서만
-결정되며 이 클래스 스스로 TRADING_MODE를 읽지 않는다 (실수 방지).
+동일 클래스를 credential 세트만 바꿔 재사용한다. live 여부와 자격증명은 반드시 factory.py가
+골라 생성자로 넘기며, 이 클래스 스스로 TRADING_MODE나 KIS_* 설정을 읽지 않는다 (실수 방지).
 
 주문번호(ODNO)만으로는 정정취소가 불가능하고 한국거래소전송주문조직번호
 (KRX_FWDG_ORD_ORGNO)가 함께 필요하다 — 우리 공용 인터페이스(BrokerAdapter)는
@@ -10,12 +10,11 @@ broker_order_id 하나만 주고받으므로, place_order가 "{조직번호}:{�
 합쳐 반환하고 cancel_order에서 다시 분리한다.
 """
 
-from datetime import datetime
+from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 import httpx
 
-from app.core.config import get_settings
 from app.core.exceptions import BrokerAPIError, BrokerOrderStateUnknownError, SymbolNotFoundError
 from app.core.logging import get_logger
 from app.features.broker.base import (
@@ -32,20 +31,32 @@ logger = get_logger(__name__)
 
 _ORDER_DVSN_LIMIT = "00"  # 지정가
 _ORDER_DVSN_MARKET = "01"  # 시장가
+_KST = ZoneInfo("Asia/Seoul")
+
+
+def _kst_today() -> date:
+    return datetime.now(tz=_KST).date()
+
+
+def _kst_date(utc_naive: datetime) -> date:
+    """Order.created_at(UTC naive)을 KST 날짜로 바꾼다."""
+    return utc_naive.replace(tzinfo=UTC).astimezone(_KST).date()
+
+
+def _qty(row: dict, field: str) -> float:
+    try:
+        return float(row.get(field) or 0)
+    except ValueError:
+        return 0.0
 
 
 class KISBrokerAdapter(BrokerAdapter):
     asset_class = AssetClass.KR_STOCK
 
-    def __init__(self, live: bool) -> None:
-        settings = get_settings()
+    def __init__(self, live: bool, credentials: KISCredentials) -> None:
+        # 자격증명은 broker.factory.kis_credentials()가 live 여부에 맞춰 골라 넘긴다.
         self._live = live
-        creds = KISCredentials(
-            app_key=settings.kis_live_app_key if live else settings.kis_paper_app_key,
-            app_secret=settings.kis_live_app_secret if live else settings.kis_paper_app_secret,
-            base_url=settings.kis_live_base_url if live else settings.kis_paper_base_url,
-            account_no=settings.kis_live_account_no if live else settings.kis_paper_account_no,
-        )
+        creds = credentials
         self._creds = creds
         self._auth = KISAuth(creds, mode_key="live" if live else "paper")
         self._http = httpx.AsyncClient(base_url=creds.base_url, timeout=5.0)
@@ -169,13 +180,22 @@ class KISBrokerAdapter(BrokerAdapter):
 
         return OrderResult(broker_order_id=broker_order_id, status="cancelled", raw=data)
 
-    async def get_order_fill_status(self, broker_order_id: str) -> OrderResult:
-        """당일 주문체결조회(inquire-daily-ccld)로 미체결/체결 여부를 확인한다.
+    async def get_order_fill_status(self, broker_order_id: str, ordered_at: datetime | None = None) -> OrderResult:
+        """주문체결조회(inquire-daily-ccld)로 주문 상태를 확인한다.
 
-        ⚠️ place_order/cancel_order/get_balance와 달리, 이 TR(TTTC8001R/VTTC8001R)과
-        응답 필드명(tot_ccld_qty, ord_qty, avg_prvs 등)은 KIS 공식 문서를 기준으로
-        작성했고 실제 계좌로 검증하지 못했습니다. 실거래 투입 전 모의투자 계좌로
-        반드시 먼저 확인해주세요.
+        ordered_at(주문 기록 시각, UTC naive)의 KST 날짜로 조회한다. 예전에는 항상 오늘 날짜로만
+        조회해서, 지난 거래일 주문은 결과가 비어 계속 accepted로 남았다.
+
+        상태 해석:
+        - 전량 체결 -> filled
+        - 거부 수량이 있고 체결 없음 -> rejected / 취소 확인(cncl_yn=Y, cncl_cfrm_qty>0) -> cancelled
+        - 지난 거래일 주문의 남은 수량 -> cancelled (국내 주식 주문은 당일만 유효해서 더 체결되지 않는다)
+        - 지난 날짜로 조회했는데 주문이 없음 -> unknown (체결 여부를 추측하지 않고 사람이 확인)
+        - 체결 수량은 있는데 평균 단가를 모름 -> accepted 유지 (최종 상태로 닫으면 포지션 반영이 빠진다)
+
+        ⚠️ 이 TR(TTTC8001R/VTTC8001R)과 응답 필드명(tot_ccld_qty, ord_qty, avg_prvs, cncl_yn,
+        cncl_cfrm_qty, rjct_qty, rmn_qty 등)은 KIS 공식 문서를 기준으로 작성했고 실제 계좌로
+        검증하지 못했습니다. 실거래 투입 전 모의투자 계좌로 반드시 먼저 확인해주세요.
         """
         cano, prdt_cd = self._account_parts()
         org_no, _, odno = broker_order_id.partition(":")
@@ -185,12 +205,15 @@ class KISBrokerAdapter(BrokerAdapter):
             )
 
         tr_id = "TTTC8001R" if self._live else "VTTC8001R"
-        today = datetime.now(tz=ZoneInfo("Asia/Seoul")).strftime("%Y%m%d")
+        today = _kst_today()
+        order_date = _kst_date(ordered_at) if ordered_at is not None else today
+        session_over = order_date < today
+        inquiry_date = order_date.strftime("%Y%m%d")
         params = {
             "CANO": cano,
             "ACNT_PRDT_CD": prdt_cd,
-            "INQR_STRT_DT": today,
-            "INQR_END_DT": today,
+            "INQR_STRT_DT": inquiry_date,
+            "INQR_END_DT": inquiry_date,
             "SLL_BUY_DVSN_CD": "00",  # 00: 전체(매도+매수)
             "PDNO": "",
             "CCLD_DVSN": "00",  # 00: 전체(체결+미체결)
@@ -215,22 +238,42 @@ class KISBrokerAdapter(BrokerAdapter):
             raise BrokerAPIError(f"KIS inquire-daily-ccld failed: {data.get('msg1', response.text)}")
 
         rows = data.get("output1", [])
-        if not rows:
+        # 우리 주문번호와 같은 행만 쓴다. 다른 주문 행(예: rows[0])을 쓰면 그 주문의 체결이 이 주문의
+        # 포지션·손익으로 잘못 반영된다. 앞자리 0 표기 차이는 같은 주문으로 본다.
+        wanted = odno.lstrip("0")
+        row = next((r for r in rows if str(r.get("odno") or "").lstrip("0") == wanted), None)
+        if row is None:
+            if session_over:
+                logger.warning(
+                    "KIS order %s not found in %s inquiry; marking unknown for manual check",
+                    broker_order_id, inquiry_date,
+                )
+                return OrderResult(broker_order_id=broker_order_id, status="unknown", raw=data)
             # 이 시각 기준으로 아직 조회 결과가 없다 — 접수 상태 그대로 유지 (에러 아님)
             return OrderResult(broker_order_id=broker_order_id, status="accepted", raw=data)
 
-        row = rows[0]
-        filled_qty = float(row.get("tot_ccld_qty") or 0)
-        ord_qty = float(row.get("ord_qty") or 0)
-        avg_price_raw = row.get("avg_prvs")
-        avg_price = float(avg_price_raw) if filled_qty > 0 and avg_price_raw else None
+        filled_qty = _qty(row, "tot_ccld_qty")
+        ord_qty = _qty(row, "ord_qty")
+        avg_price = None
+        if filled_qty > 0:
+            avg_price = _qty(row, "avg_prvs") or (_qty(row, "tot_ccld_amt") / filled_qty) or None
 
-        if filled_qty <= 0:
-            status = "accepted"
-        elif ord_qty > 0 and filled_qty >= ord_qty:
+        if filled_qty > 0 and avg_price is None:
+            logger.warning("KIS order %s filled %s without average price; retrying next poll", broker_order_id, filled_qty)
+            return OrderResult(broker_order_id=broker_order_id, status="accepted", raw=data)
+
+        if ord_qty > 0 and filled_qty >= ord_qty:
             status = "filled"
-        else:
+        elif _qty(row, "rjct_qty") > 0 and filled_qty <= 0:
+            status = "rejected"
+        elif row.get("cncl_yn") == "Y" or _qty(row, "cncl_cfrm_qty") > 0 or _qty(row, "rjct_qty") > 0:
+            status = "cancelled"
+        elif session_over:
+            status = "cancelled"  # 지난 거래일 주문의 미체결 잔량은 만료됐다
+        elif filled_qty > 0:
             status = "partially_filled"
+        else:
+            status = "accepted"
 
         return OrderResult(
             broker_order_id=broker_order_id,

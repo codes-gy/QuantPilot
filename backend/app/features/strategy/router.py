@@ -11,6 +11,7 @@ from app.features.strategy.service import (
     StrategyActiveError,
     StrategyNotFoundError,
     StrategyService,
+    StrategySymbolConflictError,
 )
 
 router = APIRouter(prefix="/strategies", tags=["strategies"], dependencies=[Depends(get_current_user)])
@@ -41,6 +42,8 @@ async def _set_status(service: StrategyService, strategy_id: int, status: Strate
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except InvalidStrategyError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StrategySymbolConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return StrategyOut.model_validate(strategy)
 
 

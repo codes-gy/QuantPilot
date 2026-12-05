@@ -23,6 +23,8 @@ from app.features.trading.ports import OrderRepository, PositionRepository
 class InMemoryOrderRepository(OrderRepository):
     def __init__(self) -> None:
         self._orders_by_client_id: dict[str, Order] = {}
+        # DB에 커밋된 (status, filled_quantity) — 같은 행을 따로 읽은 객체들 사이의 경합을 흉내 낸다.
+        self._committed: dict[str, tuple[str, float]] = {}
         self._next_id = 1
 
     async def list_recent(self, limit: int = 50) -> list[Order]:
@@ -47,14 +49,31 @@ class InMemoryOrderRepository(OrderRepository):
             if order.symbol == symbol and order.side == "buy" and OrderStatus(order.status) in non_final
         )
 
+    async def record_fill_progress(
+        self, order: Order, *, status: str, filled_quantity: float, avg_fill_price: float | None
+    ) -> bool:
+        committed = self._committed[order.client_order_id]
+        claimed = committed == (str(order.status), order.filled_quantity or 0.0)
+        if claimed:
+            self._committed[order.client_order_id] = (str(status), filled_quantity)
+            stored = self._orders_by_client_id[order.client_order_id]
+            stored.status, stored.filled_quantity, stored.avg_fill_price = status, filled_quantity, avg_fill_price
+        # refresh: 호출부의 객체를 커밋된 최신 값으로 맞춘다.
+        order.status, order.filled_quantity = self._committed[order.client_order_id]
+        if claimed:
+            order.avg_fill_price = avg_fill_price
+        return claimed
+
     async def add(self, order: Order) -> Order:
         order.id = self._next_id
         self._next_id += 1
         self._orders_by_client_id[order.client_order_id] = order
+        self._committed[order.client_order_id] = (str(order.status), order.filled_quantity or 0.0)
         return order
 
     async def update(self, order: Order) -> Order:
         self._orders_by_client_id[order.client_order_id] = order
+        self._committed[order.client_order_id] = (str(order.status), order.filled_quantity or 0.0)
         return order
 
 
@@ -95,7 +114,7 @@ class FakeBroker(BrokerAdapter):
     async def get_balance(self) -> Balance:
         raise NotImplementedError
 
-    async def get_order_fill_status(self, broker_order_id: str) -> OrderResult:
+    async def get_order_fill_status(self, broker_order_id: str, ordered_at=None) -> OrderResult:
         self.fill_status_calls.append(broker_order_id)
         if not self._fill_status_results:
             raise AssertionError("get_order_fill_status called more times than fill_status_results provided")
@@ -548,3 +567,160 @@ async def test_unknown_order_counts_toward_position_limit(orders, positions, kil
             client_order_id="cid-next",
         )
     assert ok_broker.calls == []
+
+
+def _detached_copy(order: Order) -> Order:
+    """다른 워커 프로세스가 같은 주문 행을 따로 읽어 온 상황을 흉내 낸다 (같은 행, 다른 객체)."""
+    return Order(
+        id=order.id,
+        client_order_id=order.client_order_id,
+        broker_order_id=order.broker_order_id,
+        strategy_id=order.strategy_id,
+        asset_class=order.asset_class,
+        symbol=order.symbol,
+        side=order.side,
+        order_type=order.order_type,
+        quantity=order.quantity,
+        price=order.price,
+        status=order.status,
+        filled_quantity=order.filled_quantity,
+        avg_fill_price=order.avg_fill_price,
+        trading_mode=order.trading_mode,
+    )
+
+
+async def test_overlapping_polls_apply_the_same_fill_only_once(orders, positions, kill_switch):
+    """M3: 폴링 두 개가 같은 주문의 이전 filled_quantity(0)를 읽은 뒤 둘 다 10주 체결을 확인해도,
+    포지션에는 10주만 반영돼야 한다 (먼저 갱신한 쪽만 반영, 나머지는 건너뜀)."""
+    guard = RiskGuard(kill_switch=kill_switch)
+    facade = OrderExecutionFacade(
+        orders=orders, positions=positions, risk_guard=guard,
+        broker=FakeBroker(OrderResult(broker_order_id="b1", status="accepted")),
+    )
+    order = await facade.submit_order(
+        symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10,
+        client_order_id="cid-race",
+    )
+    seen_by_task_a = _detached_copy(order)
+    seen_by_task_b = _detached_copy(order)
+
+    def poller() -> OrderExecutionFacade:
+        return OrderExecutionFacade(
+            orders=orders, positions=positions, risk_guard=guard,
+            broker=FakeBroker(
+                OrderResult(broker_order_id="b1", status="accepted"),
+                fill_status_results=[
+                    OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=70_000)
+                ],
+            ),
+        )
+
+    await poller().poll_and_apply_fill(seen_by_task_a)
+    await poller().poll_and_apply_fill(seen_by_task_b)
+
+    position = await positions.get_by_symbol("005930")
+    assert position.quantity == 10  # 수정 전: 20 (같은 체결을 두 번 반영)
+
+
+async def test_fill_rejection_and_unknown_are_notified(orders, positions, kill_switch, notifier):
+    """기획: 체결·거부·접수 불명 주문이 앱 알림으로 나가야 한다 (전송 경로는 Redis Pub/Sub)."""
+    guard = RiskGuard(kill_switch=kill_switch)
+
+    def facade(result) -> OrderExecutionFacade:
+        return OrderExecutionFacade(
+            orders=orders, positions=positions, risk_guard=guard, broker=FakeBroker(result), notifier=notifier
+        )
+
+    await facade(OrderResult(broker_order_id="b1", status="filled", filled_quantity=2, avg_fill_price=70_000)).submit_order(
+        symbol="005930", side="buy", max_position_size=10, asset_class="kr_stock", quantity=2, client_order_id="n1"
+    )
+    with pytest.raises(BrokerAPIError):
+        await facade(BrokerAPIError("rejected")).submit_order(
+            symbol="000660", side="buy", max_position_size=10, asset_class="kr_stock", quantity=1, client_order_id="n2"
+        )
+    with pytest.raises(BrokerOrderStateUnknownError):
+        await facade(BrokerOrderStateUnknownError("timeout")).submit_order(
+            symbol="035420", side="buy", max_position_size=10, asset_class="kr_stock", quantity=1, client_order_id="n3"
+        )
+
+    assert [event for event, _ in notifier.events] == ["order_filled", "order_rejected", "order_unknown"]
+    assert "005930" in notifier.events[0][1]
+
+
+async def test_notification_failure_does_not_break_order_processing(orders, positions, kill_switch):
+    class BrokenNotifier:
+        async def notify(self, event_type: str, message: str) -> None:
+            raise ConnectionError("redis down")
+
+    facade = OrderExecutionFacade(
+        orders=orders, positions=positions, risk_guard=RiskGuard(kill_switch=kill_switch),
+        broker=FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=1, avg_fill_price=1)),
+        notifier=BrokenNotifier(),
+    )
+    order = await facade.submit_order(
+        symbol="005930", side="buy", max_position_size=10, asset_class="kr_stock", quantity=1, client_order_id="n4"
+    )
+    assert order.status == OrderStatus.FILLED
+    assert (await positions.get_by_symbol("005930")).quantity == 1
+
+
+async def test_later_partial_fill_is_settled_at_its_own_price_not_the_cumulative_average(orders, positions, kill_switch):
+    """브로커는 누적 평균 체결가를 준다. 신규 체결분은 누적 평균이 아니라 그 구간의 실제 단가로 반영해야 한다.
+
+    4주 @70,000 체결 후 누적 10주 평균 71,200이면 신규 6주의 단가는 (712,000-280,000)/6 = 72,000원.
+    수정 전: 6주를 71,200원으로 반영해 평단가가 70,720원이 됐다 (실제 71,200원).
+    """
+    guard = RiskGuard(kill_switch=kill_switch)
+    facade = OrderExecutionFacade(
+        orders=orders, positions=positions, risk_guard=guard,
+        broker=FakeBroker(OrderResult(broker_order_id="b1", status="accepted")),
+    )
+    order = await facade.submit_order(
+        symbol="005930", side="buy", max_position_size=1_000, asset_class="kr_stock", quantity=10, client_order_id="cid-avg"
+    )
+    poll = OrderExecutionFacade(
+        orders=orders, positions=positions, risk_guard=guard,
+        broker=FakeBroker(
+            OrderResult(broker_order_id="b1", status="accepted"),
+            fill_status_results=[
+                OrderResult(broker_order_id="b1", status="partially_filled", filled_quantity=4, avg_fill_price=70_000),
+                OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=71_200),
+            ],
+        ),
+    )
+    order = await poll.poll_and_apply_fill(order)
+    order = await poll.poll_and_apply_fill(order)
+
+    position = await positions.get_by_symbol("005930")
+    assert position.quantity == 10
+    assert position.avg_entry_price == pytest.approx(71_200)
+
+
+async def test_later_partial_sell_fill_records_pnl_at_its_own_price(orders, positions, kill_switch, daily_pnl):
+    """매도 부분체결도 같은 규칙: 4주 @71,000 후 누적 10주 평균 71,600 -> 신규 6주 @72,000.
+    실현손익 = 4*1,000 + 6*2,000 = 16,000원 (수정 전 13,600원)."""
+    await positions.upsert(
+        Position(trading_mode="paper", asset_class="kr_stock", symbol="005930", quantity=10, avg_entry_price=70_000)
+    )
+    guard = RiskGuard(kill_switch=kill_switch, daily_pnl=daily_pnl, daily_loss_limit_krw=1_000_000)
+    facade = OrderExecutionFacade(
+        orders=orders, positions=positions, risk_guard=guard,
+        broker=FakeBroker(OrderResult(broker_order_id="s1", status="accepted")),
+    )
+    order = await facade.submit_order(
+        symbol="005930", side="sell", asset_class="kr_stock", quantity=10, client_order_id="cid-sell-avg"
+    )
+    poll = OrderExecutionFacade(
+        orders=orders, positions=positions, risk_guard=guard,
+        broker=FakeBroker(
+            OrderResult(broker_order_id="s1", status="accepted"),
+            fill_status_results=[
+                OrderResult(broker_order_id="s1", status="partially_filled", filled_quantity=4, avg_fill_price=71_000),
+                OrderResult(broker_order_id="s1", status="filled", filled_quantity=10, avg_fill_price=71_600),
+            ],
+        ),
+    )
+    order = await poll.poll_and_apply_fill(order)
+    order = await poll.poll_and_apply_fill(order)
+
+    assert await daily_pnl.get_today_realized_pnl() == pytest.approx(16_000)

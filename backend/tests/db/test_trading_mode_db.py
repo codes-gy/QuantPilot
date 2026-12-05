@@ -200,3 +200,17 @@ async def test_has_open_order_never_ignores_old_pending_or_unknown_orders(sessio
     assert await repo.has_open_order("005930") is True
     assert await repo.list_pending() == []  # 주문번호가 없으니 체결 폴링 대상은 아니다
     assert await repo.open_buy_quantity("005930") == 10
+
+
+async def test_closed_kis_orders_release_symbol_and_unknown_is_not_repolled(session):
+    """M4: 거부/만료(cancelled)된 주문은 더 이상 종목을 막지 않고 폴링 대상에서도 빠진다.
+    브로커에서도 찾지 못한 UNKNOWN 주문은 종목은 계속 막되, 매 주기 다시 조회하지 않는다."""
+    repo = SqlAlchemyOrderRepository(session, trading_mode="paper")
+    await repo.add(_order("cid-rejected", "paper", status=OrderStatus.REJECTED, broker_order_id="O:1"))
+    await repo.add(_order("cid-expired", "paper", status=OrderStatus.CANCELLED, broker_order_id="O:2"))
+    assert await repo.has_open_order("005930") is False
+    assert await repo.list_pending() == []
+
+    await repo.add(_order("cid-lost", "paper", status=OrderStatus.UNKNOWN, broker_order_id="O:3"))
+    assert await repo.has_open_order("005930") is True
+    assert await repo.list_pending() == []

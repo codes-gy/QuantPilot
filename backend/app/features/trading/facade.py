@@ -13,11 +13,36 @@ import uuid
 from app.core.exceptions import BrokerAPIError, BrokerOrderStateUnknownError, RiskLimitExceededError
 from app.core.logging import get_logger
 from app.features.broker.base import BrokerAdapter, OrderRequest
+from app.features.notification.service import NotificationService
 from app.features.risk.guard import RiskGuard
 from app.features.trading.models import Order, OrderStatus, Position
 from app.features.trading.ports import OrderRepository, PositionRepository
 
 logger = get_logger(__name__)
+
+
+def _incremental_fill_price(
+    *, previously_filled: float, previous_avg_price: float | None, filled_quantity: float, avg_fill_price: float
+) -> float:
+    """브로커가 주는 누적 평균 체결가에서 이번 신규 체결분의 단가를 구한다.
+
+    누적 평균을 그대로 쓰면 부분체결이 여러 번 나뉜 주문의 평단가·실현손익이 틀어진다.
+    이전 평균을 모르거나 계산 결과가 말이 안 되면(0 이하) 누적 평균을 쓰고 기록을 남긴다.
+    """
+    if previously_filled <= 0:
+        return avg_fill_price
+    if previous_avg_price is None:
+        logger.warning("previous average fill price unknown; settling new fill at cumulative average")
+        return avg_fill_price
+    newly_filled = filled_quantity - previously_filled
+    price = (avg_fill_price * filled_quantity - previous_avg_price * previously_filled) / newly_filled
+    if price <= 0:
+        logger.warning(
+            "inconsistent cumulative fill (%s @ %s -> %s @ %s); settling at cumulative average",
+            previously_filled, previous_avg_price, filled_quantity, avg_fill_price,
+        )
+        return avg_fill_price
+    return price
 
 
 class OrderExecutionFacade:
@@ -27,11 +52,25 @@ class OrderExecutionFacade:
         positions: PositionRepository,
         risk_guard: RiskGuard,
         broker: BrokerAdapter,
+        notifier: NotificationService | None = None,
     ) -> None:
         self._orders = orders
         self._positions = positions
         self._risk_guard = risk_guard
         self._broker = broker
+        self._notifier = notifier
+
+    async def _notify(self, event_type: str, order: Order, detail: str = "") -> None:
+        """주문 상태 변화를 앱에 알린다. 알림 실패가 주문 처리를 멈추면 안 된다."""
+        if self._notifier is None:
+            return
+        message = f"[{order.trading_mode}] {order.symbol} {order.side} {order.quantity:g}"
+        if detail:
+            message = f"{message} — {detail}"
+        try:
+            await self._notifier.notify(event_type, message)
+        except Exception:
+            logger.exception("failed to send %s notification for order %s", event_type, order.client_order_id)
 
     async def submit_order(
         self,
@@ -117,9 +156,10 @@ class OrderExecutionFacade:
         except BrokerOrderStateUnknownError:
             await self._mark_unknown(order)
             raise
-        except (BrokerAPIError, RiskLimitExceededError, NotImplementedError):
+        except (BrokerAPIError, RiskLimitExceededError, NotImplementedError) as exc:
             order.status = OrderStatus.REJECTED
             await self._orders.update(order)
+            await self._notify("order_rejected", order, str(exc))
             raise
         except Exception as exc:
             await self._mark_unknown(order)
@@ -146,6 +186,7 @@ class OrderExecutionFacade:
             "resolve it manually; new orders for this symbol stay blocked until then",
             order.client_order_id, order.symbol, order.side, order.quantity,
         )
+        await self._notify("order_unknown", order, "접수 여부를 알 수 없어요. 증권사 주문 내역을 확인해 주세요")
 
     async def _assert_position_limits(
         self, *, symbol: str, side: str, quantity: float, max_position_size: float | None
@@ -185,15 +226,34 @@ class OrderExecutionFacade:
         같은 체결을 중복 반영하지 않는다.
         """
         previously_filled = order.filled_quantity
+        previous_avg_price = order.avg_fill_price
         newly_filled = filled_quantity - previously_filled
 
-        order.status = status
-        order.filled_quantity = filled_quantity
-        order.avg_fill_price = avg_fill_price
-        order = await self._orders.update(order)
+        # 폴링이 겹쳐 돌면(이전 실행이 10초를 넘김 등) 두 작업이 같은 이전 filled_quantity를 읽고
+        # 같은 신규 체결분을 두 번 반영할 수 있다. 주문 행을 조건부로 갱신해, 먼저 기록한 쪽만
+        # 포지션/손익에 반영하고 나머지는 건너뛴다.
+        claimed = await self._orders.record_fill_progress(
+            order, status=status, filled_quantity=filled_quantity, avg_fill_price=avg_fill_price
+        )
+        if not claimed:
+            logger.info(
+                "fill update for order %s was already recorded by another poll; skipping settlement",
+                order.client_order_id,
+            )
+            return order
 
         if newly_filled > 0 and avg_fill_price is not None:
-            await self._settle_fill(order, filled_quantity=newly_filled, fill_price=avg_fill_price)
+            fill_price = _incremental_fill_price(
+                previously_filled=previously_filled,
+                previous_avg_price=previous_avg_price,
+                filled_quantity=filled_quantity,
+                avg_fill_price=avg_fill_price,
+            )
+            await self._settle_fill(order, filled_quantity=newly_filled, fill_price=fill_price)
+        if status in (OrderStatus.REJECTED, OrderStatus.CANCELLED):
+            await self._notify(f"order_{status.value}", order, f"체결 {filled_quantity:g}")
+        elif status is OrderStatus.UNKNOWN:
+            await self._notify("order_unknown", order, "증권사에서 주문을 찾지 못했어요. 주문 내역을 확인해 주세요")
 
         return order
 
@@ -202,7 +262,7 @@ class OrderExecutionFacade:
         trading/tasks.py의 poll_pending_order_fills가 미체결 주문마다 호출한다.
         변화가 없으면(아직 그대로 미체결) order를 그대로 반환한다.
         """
-        result = await self._broker.get_order_fill_status(order.broker_order_id)
+        result = await self._broker.get_order_fill_status(order.broker_order_id, ordered_at=order.created_at)
         if result.filled_quantity == order.filled_quantity and OrderStatus(result.status) == order.status:
             return order
 
@@ -226,6 +286,7 @@ class OrderExecutionFacade:
             filled_quantity=filled_quantity,
             fill_price=fill_price,
         )
+        await self._notify("order_filled", order, f"체결 {filled_quantity:g} @ {fill_price:,.0f}")
         if order.side == "sell" and realized_pnl != 0.0:
             await self._risk_guard.record_fill_pnl(realized_pnl)
 

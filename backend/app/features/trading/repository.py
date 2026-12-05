@@ -4,7 +4,7 @@
 같은 DB를 둔 채 TRADING_MODE를 바꿔도 다른 모드의 포지션·미체결 주문이 섞이지 않게 하기 위함이다.
 """
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import TradingMode
@@ -16,6 +16,13 @@ _NON_FINAL_STATUSES = (
     OrderStatus.ACCEPTED,
     OrderStatus.PARTIALLY_FILLED,
     OrderStatus.UNKNOWN,
+)
+# 체결 확인 폴링 대상. UNKNOWN은 브로커에서도 상태를 확인하지 못한 주문이라 사람이 정리할
+# 때까지 같은 종목을 계속 막되(has_open_order), 매 주기 다시 조회하지는 않는다.
+_POLLED_STATUSES = (
+    OrderStatus.PENDING,
+    OrderStatus.ACCEPTED,
+    OrderStatus.PARTIALLY_FILLED,
 )
 
 
@@ -48,7 +55,7 @@ class SqlAlchemyOrderRepository(OrderRepository):
         result = await self._db.execute(
             select(Order)
             .where(Order.trading_mode == self._mode)
-            .where(Order.status.in_([s.value for s in _NON_FINAL_STATUSES]))
+            .where(Order.status.in_([s.value for s in _POLLED_STATUSES]))
             .where(Order.broker_order_id.is_not(None))  # 브로커에 아직 안 나간 주문은 폴링 대상 아님
             .order_by(Order.created_at.asc())
         )
@@ -80,6 +87,29 @@ class SqlAlchemyOrderRepository(OrderRepository):
             .where(Order.status.in_([s.value for s in _NON_FINAL_STATUSES]))
         )
         return float(result.scalar_one())
+
+    async def record_fill_progress(
+        self, order: Order, *, status: str, filled_quantity: float, avg_fill_price: float | None
+    ) -> bool:
+        # 한 문장짜리 조건부 UPDATE라 Postgres가 행 잠금으로 직렬화한다. 동시에 들어온 두 폴링 중
+        # 뒤에 온 쪽은 앞 트랜잭션이 커밋된 뒤 WHERE를 다시 평가해 0행이 된다.
+        result = await self._db.execute(
+            update(Order)
+            .where(Order.id == order.id)
+            .where(Order.trading_mode == self._mode)
+            .where(Order.status == str(order.status))
+            .where(Order.filled_quantity == order.filled_quantity)
+            .values(
+                status=str(status),
+                filled_quantity=filled_quantity,
+                avg_fill_price=avg_fill_price,
+                updated_at=func.now(),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        await self._db.commit()
+        await self._db.refresh(order)
+        return result.rowcount == 1
 
     async def add(self, order: Order) -> Order:
         self._db.add(order)

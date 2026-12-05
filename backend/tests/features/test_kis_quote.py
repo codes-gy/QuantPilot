@@ -4,11 +4,15 @@ import httpx
 import pytest
 
 from app.core.exceptions import BrokerAPIError, SymbolNotFoundError
+from app.features.broker.kis.auth import KISCredentials
 from app.features.broker.kis.client import KISBrokerAdapter
 
 
+_CREDS = KISCredentials(app_key="k", app_secret="s", base_url="https://kis.test", account_no="12345678-01")
+
+
 def _adapter(handler) -> KISBrokerAdapter:
-    adapter = KISBrokerAdapter(live=True)
+    adapter = KISBrokerAdapter(live=True, credentials=_CREDS)
     adapter._http = httpx.AsyncClient(base_url="https://kis.test", transport=httpx.MockTransport(handler))
 
     async def fake_headers(tr_id: str) -> dict:
