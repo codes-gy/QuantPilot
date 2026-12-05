@@ -26,16 +26,15 @@
 - `LiveWsClient`: 저장된 토큰을 `/ws/live?token=...`으로 보내고, 서버가 4401로 거부하면 재연결 대신 로그아웃 ✅
   (예전에는 토큰 없이 연결해 항상 거부됐다). 끊기면 1초 → 30초 지수 백오프로 재연결 ✅
 - 실시간 알림: 백엔드 알림(주문 체결/거부/확인 필요 등)을 `liveNotificationsProvider`로 받아 하단 알림줄로 표시 ✅
-- 시세 틱 실시간 릴레이: `priceTickStreamProvider`는 `type == 'price'` 메시지를 기다리지만, 백엔드는 아직
-  시세 틱을 `/ws/live`로 보내지 않는다 ⬜
+- 시세 틱 실시간 릴레이: 백엔드가 종목당 0.5초마다 최신 틱을 `type: price`로 보내고, 전략 메뉴의 "실시간 시세"가
+  `MarketWatchScreen`을 연다 ✅ (실제 기기에서는 확인 안 함)
 
 ### 이미 잘 잡혀 있는 것 (그대로 유지)
 - **아키텍처 패턴**: `feature/data`(Repository + Riverpod Provider) · `feature/domain`(모델) ·
   `feature/presentation`(화면) 3계층 분리가 일관되게 지켜지고 있음 — 새 화면도 이 패턴을 따르면 됨
 - **테마**: Material 3, 라이트/다크 모두 시드 컬러(진한 그린, `0xFF1B5E20`) 기반 구성 완료
 - **실시간 구독 패턴**: `/ws/live` 구독 → `type`으로 필터링하는 provider 패턴(`priceTickStreamProvider`,
-  `liveNotificationsProvider`). 알림은 백엔드 Redis Pub/Sub 릴레이로 실제 전달되고, 시세 틱은 백엔드
-  릴레이가 아직 없다 (1절 참고)
+  `liveNotificationsProvider`). 알림과 시세 틱 모두 백엔드 Redis Pub/Sub 릴레이로 전달된다 (1절 참고)
 
 ---
 

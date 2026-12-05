@@ -82,3 +82,17 @@
 | #6을 들일 때 | 운영 `.env`의 `SECRET_KEY`가 `change-me`면 서비스가 뜨지 않아요 | #6 본문 |
 
 phase4에서 추가되는 설정은 phase4 브랜치의 이 문서 아래쪽에 적어요.
+
+## phase4 (`improve/phase4`) 추가 사항
+
+시험 merge: `main` ← #10 ← #7 ← #12 ← #13 ← phase4 순서로 충돌 없음을 확인한 결과는 아래 "phase4 시험 결과"에 적어요.
+
+| 언제 | 할 일 | 근거 |
+|---|---|---|
+| phase4 배포 | DB 마이그레이션 없음. 체결 반영 트랜잭션 변경은 코드만 바뀜 | ADR 0015 |
+| phase4 배포 (선택) | 운영 `.env`에 `LOG_FORMAT=json` (없으면 기존 텍스트 로그) | ADR 0017 |
+| phase4 배포 (선택) | `PRICE_RELAY_INTERVAL_SECONDS`(기본 0.5초) | ADR 0016 |
+| phase4 배포 후 | `GET /api/v1/metrics`(로그인 필요)로 `orders_total{outcome="unknown"}` 확인 — runbook 7-1절 | ADR 0017 |
+| phase4 merge 후 | `.github/dependabot.yml`은 #7과 같은 내용이라 둘 중 무엇을 먼저 merge해도 충돌하지 않아요. #7은 닫아도 돼요 | - |
+| phase4 merge 후 | 프론트엔드 CI는 Flutter 3.44.0 고정. #6의 3.47.9 고정과 겹치면 하나만 남기고, 3.47 이상으로 올리려면 `material_ui` 이전이 먼저 필요 | troubleshooting/flutter-sdk-constraint-vs-toolchain.md |
+| 저장소 설정 | secret scanning, push protection, private vulnerability reporting을 켰어요 (2026-12-05, `gh api`) | phase4 PR 본문 |
