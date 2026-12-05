@@ -15,13 +15,14 @@ from tests.features.test_order_execution_facade import (
     FakeBroker,
     InMemoryOrderRepository,
     InMemoryPositionRepository,
+    InMemoryUnitOfWork,
 )
 
 
 async def test_position_created_by_fill_is_tagged_with_order_trading_mode(kill_switch):
     positions = InMemoryPositionRepository()
     broker = FakeBroker(OrderResult(broker_order_id="b1", status="filled", filled_quantity=3, avg_fill_price=1_000))
-    facade = OrderExecutionFacade(
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), 
         orders=InMemoryOrderRepository(),
         positions=positions,
         risk_guard=RiskGuard(kill_switch=kill_switch),

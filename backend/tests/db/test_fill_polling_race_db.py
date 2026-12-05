@@ -13,7 +13,11 @@ from app.features.broker.base import AssetClass, Balance, BrokerAdapter, OrderRe
 from app.features.risk.guard import RiskGuard
 from app.features.trading.facade import OrderExecutionFacade
 from app.features.trading.models import Order, OrderStatus, Position
-from app.features.trading.repository import SqlAlchemyOrderRepository, SqlAlchemyPositionRepository
+from app.features.trading.repository import (
+    SqlAlchemyOrderRepository,
+    SqlAlchemyPositionRepository,
+    SqlAlchemyTradingUnitOfWork,
+)
 from tests.db.test_trading_mode_db import DB_URL, _alembic, _ok, _reset_to_initial_schema
 from tests.features.conftest import InMemoryDailyPnl, InMemoryKillSwitch
 
@@ -45,7 +49,7 @@ class _SlowFilledBroker(BrokerAdapter):
 async def _poll_once(engine, daily_pnl, barrier) -> None:
     async with AsyncSession(engine, expire_on_commit=False) as db:
         orders = SqlAlchemyOrderRepository(db, "paper")
-        facade = OrderExecutionFacade(
+        facade = OrderExecutionFacade(uow=SqlAlchemyTradingUnitOfWork(db), 
             orders=orders,
             positions=SqlAlchemyPositionRepository(db, "paper"),
             risk_guard=RiskGuard(kill_switch=InMemoryKillSwitch(), daily_pnl=daily_pnl),

@@ -15,7 +15,7 @@ from app.features.broker.upbit.paper import PAPER_FEE_RATE, UpbitPaperBrokerAdap
 from app.features.risk.guard import RiskGuard
 from app.features.trading.facade import OrderExecutionFacade
 from app.features.trading.models import OrderStatus
-from tests.features.test_order_execution_facade import InMemoryOrderRepository, InMemoryPositionRepository
+from tests.features.test_order_execution_facade import InMemoryOrderRepository, InMemoryPositionRepository, InMemoryUnitOfWork
 
 
 class FakePriceCache:
@@ -94,7 +94,7 @@ async def test_non_marketable_limit_order_is_rejected():
 async def test_paper_crypto_order_ends_filled_and_updates_position(kill_switch):
     """수정 전: paper 모드 코인 주문은 NotImplementedError -> REJECTED로 끝나 포지션이 생기지 않았다."""
     orders, positions = InMemoryOrderRepository(), InMemoryPositionRepository()
-    facade = OrderExecutionFacade(
+    facade = OrderExecutionFacade(uow=InMemoryUnitOfWork(), 
         orders=orders,
         positions=positions,
         risk_guard=RiskGuard(kill_switch=kill_switch),

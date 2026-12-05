@@ -31,6 +31,9 @@ class _UnusedOrderRepository(OrderRepository):
     async def update(self, order):
         raise NotImplementedError
 
+    async def stage(self, order):
+        raise NotImplementedError
+
 
 class InMemoryPositionRepository(PositionRepository):
     def __init__(self, positions: list[Position]) -> None:

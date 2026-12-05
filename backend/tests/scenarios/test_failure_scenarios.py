@@ -25,7 +25,7 @@ from app.features.strategy.submit_guard import SubmitGuard
 from app.features.trading import tasks
 from app.features.trading.facade import OrderExecutionFacade
 from app.features.trading.models import Order, OrderStatus
-from tests.features.test_order_execution_facade import InMemoryOrderRepository, InMemoryPositionRepository
+from tests.features.test_order_execution_facade import InMemoryOrderRepository, InMemoryPositionRepository, InMemoryUnitOfWork
 from tests.features.test_poll_single_flight import FakeRedis
 
 
@@ -72,7 +72,7 @@ def world(kill_switch):
     orders, positions = InMemoryOrderRepository(), InMemoryPositionRepository()
 
     def facade(broker: BrokerAdapter) -> OrderExecutionFacade:
-        return OrderExecutionFacade(
+        return OrderExecutionFacade(uow=InMemoryUnitOfWork(), 
             orders=orders, positions=positions, risk_guard=RiskGuard(kill_switch=kill_switch), broker=broker
         )
 

@@ -26,7 +26,11 @@ from app.features.risk.repository import SqlAlchemyKillSwitchAuditLogRepository
 from app.features.strategy.models import StrategyStatus
 from app.features.strategy.repository import SqlAlchemyStrategyRepository
 from app.features.trading.facade import OrderExecutionFacade
-from app.features.trading.repository import SqlAlchemyOrderRepository, SqlAlchemyPositionRepository
+from app.features.trading.repository import (
+    SqlAlchemyOrderRepository,
+    SqlAlchemyPositionRepository,
+    SqlAlchemyTradingUnitOfWork,
+)
 
 logger = get_logger(__name__)
 
@@ -72,6 +76,7 @@ async def _submit_order(
                 audit_log=SqlAlchemyKillSwitchAuditLogRepository(db),
             ),
             broker=get_broker_adapter(AssetClass(asset_class)),
+            uow=SqlAlchemyTradingUnitOfWork(db),
             notifier=get_notification_service(),
         )
         order = await facade.submit_order(
@@ -152,6 +157,7 @@ async def _poll_pending_order_fills() -> int:
                         audit_log=SqlAlchemyKillSwitchAuditLogRepository(db),
                     ),
                     broker=get_broker_adapter(AssetClass(asset_class)),
+                    uow=SqlAlchemyTradingUnitOfWork(db),
                     notifier=get_notification_service(),
                 )
             return facades[asset_class]
