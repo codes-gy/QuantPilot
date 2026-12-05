@@ -26,6 +26,6 @@ CI는 `stable` 채널을 버전 없이 써서, Flutter 3.50.1이 나오자 코�
 |---|---|---|
 | Flutter 3.44.0에서 저장소 그대로 `flutter pub get` | 실패 (SDK 제약) | 성공 |
 | `flutter analyze` (3.44.0) | 임시 복사본에서만 확인 | No issues |
-| CI Frontend (Analyze & Test) | 실패 (stable 3.50.1, info 15건) | PR CI 결과로 확인 |
+| CI Frontend (Analyze & Test) | 실패 (stable 3.50.1, info 15건) | 통과 (#14, Flutter 3.44.0, No issues) |
 
 측정 방법: Docker `ghcr.io/cirruslabs/flutter:3.44.0`에서 실행한 출력. `material_ui`로 옮기는 작업(3.47+ 대응)은 하지 않았어요.
