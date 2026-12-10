@@ -19,7 +19,7 @@ def get_risk_guard(db: AsyncSession = Depends(get_db)) -> RiskGuard:
     return RiskGuard(
         kill_switch=RedisKillSwitchRepository(),
         notifier=get_notification_service(),
-        daily_pnl=RedisDailyPnlRepository(),
+        daily_pnl=RedisDailyPnlRepository(settings.trading_mode.value),
         daily_loss_limit_krw=settings.daily_loss_limit_krw,
         audit_log=SqlAlchemyKillSwitchAuditLogRepository(db),
     )

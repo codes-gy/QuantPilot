@@ -14,6 +14,7 @@ import asyncio
 import time
 from collections import defaultdict
 
+from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import AsyncSessionLocal
 from app.features.broker.base import AssetClass
@@ -78,6 +79,8 @@ async def _run_feed(asset_class: AssetClass) -> None:
 
 async def main() -> None:
     configure_logging()
+    # live 모드면 실전 KIS 시세 서버에 붙으므로 API와 같은 기동 검사를 거친다.
+    get_settings().assert_safe_to_start()
     await asyncio.gather(
         _run_feed(AssetClass.KR_STOCK),
         _run_feed(AssetClass.CRYPTO),

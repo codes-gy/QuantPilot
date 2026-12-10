@@ -1,6 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
+from sqlalchemy import UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -13,6 +14,9 @@ class OrderStatus(StrEnum):
     PARTIALLY_FILLED = "partially_filled"
     REJECTED = "rejected"
     CANCELLED = "cancelled"
+    # 브로커에 주문을 보냈지만 접수 여부를 알 수 없음 (응답 대기 중 타임아웃 등).
+    # 사람이 증권사 주문 내역을 확인해 정리하기 전까지 최종 상태로 보지 않는다.
+    UNKNOWN = "unknown"
 
 
 class Order(Base):
@@ -42,10 +46,13 @@ class Order(Base):
 
 class Position(Base):
     __tablename__ = "positions"
+    # 모의/실전 포지션은 같은 종목이라도 별개다 — 모의 포지션을 근거로 실전 매도가 나가면 안 된다.
+    __table_args__ = (UniqueConstraint("trading_mode", "symbol", name="uq_positions_trading_mode_symbol"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    trading_mode: Mapped[str] = mapped_column(index=True)  # paper | live
     asset_class: Mapped[str]
-    symbol: Mapped[str] = mapped_column(unique=True, index=True)
+    symbol: Mapped[str] = mapped_column(index=True)
     quantity: Mapped[float]
     avg_entry_price: Mapped[float]
     updated_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, onupdate=datetime.utcnow)

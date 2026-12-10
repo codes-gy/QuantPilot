@@ -19,10 +19,19 @@ class _UnusedOrderRepository(OrderRepository):
     async def list_pending(self):
         raise NotImplementedError
 
+    async def open_buy_quantity(self, symbol: str):
+        raise NotImplementedError
+
+    async def record_fill_progress(self, order, *, status, filled_quantity, avg_fill_price):
+        raise NotImplementedError
+
     async def add(self, order):
         raise NotImplementedError
 
     async def update(self, order):
+        raise NotImplementedError
+
+    async def stage(self, order):
         raise NotImplementedError
 
 

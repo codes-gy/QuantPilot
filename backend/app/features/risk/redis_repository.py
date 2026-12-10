@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
+from app.core.config import TradingMode
 from app.db.redis import get_redis
 from app.features.risk.ports import DailyPnlRepository, KillSwitchRepository
 
@@ -23,21 +24,25 @@ class RedisKillSwitchRepository(KillSwitchRepository):
         await redis.delete(_KILL_SWITCH_KEY)
 
 
-def _today_key() -> str:
+def _today_key(trading_mode: str) -> str:
     # KIS/국내 거래 기준이므로 KST(UTC+9) 날짜로 하루를 구분한다.
+    # 모의 손익이 실전 일일 손실 한도에 섞이지 않도록 모드별로 키를 나눈다.
     kst_today = (datetime.now(UTC) + _KST_OFFSET).date()
-    return f"daily_pnl:{kst_today.isoformat()}"
+    return f"daily_pnl:{trading_mode}:{kst_today.isoformat()}"
 
 
 class RedisDailyPnlRepository(DailyPnlRepository):
+    def __init__(self, trading_mode: str) -> None:
+        self._mode = TradingMode(trading_mode).value
+
     async def record_realized_pnl(self, amount: float) -> float:
         redis = get_redis()
-        key = _today_key()
+        key = _today_key(self._mode)
         total = await redis.incrbyfloat(key, amount)
         await redis.expire(key, _DAILY_PNL_TTL_SECONDS)
         return float(total)
 
     async def get_today_realized_pnl(self) -> float:
         redis = get_redis()
-        raw = await redis.get(_today_key())
+        raw = await redis.get(_today_key(self._mode))
         return float(raw) if raw is not None else 0.0

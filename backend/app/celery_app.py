@@ -1,9 +1,22 @@
 from celery import Celery
 from celery.schedules import crontab
+from celery.signals import setup_logging
 
 from app.core.config import get_settings
+from app.core.logging import configure_logging
 
 settings = get_settings()
+# celery-worker(주문 실행)와 celery-beat는 app.main을 거치지 않으므로 여기서 직접 검사한다.
+# strategy-runner도 trading.tasks를 통해 이 모듈을 import한다.
+settings.assert_safe_to_start()
+
+
+
+@setup_logging.connect
+def _use_app_logging(**_: object) -> None:
+    # Celery가 루트 로거를 자기 형식으로 바꾸지 않게 하고, API·러너와 같은 형식(LOG_FORMAT=json이면 JSON)을 쓴다.
+    configure_logging()
+
 
 celery_app = Celery(
     "quantpilot",

@@ -19,8 +19,11 @@ def _price_key(asset_class: AssetClass, symbol: str) -> str:
     return f"price:{asset_class.value}:{symbol}"
 
 
+_CHANNEL_PREFIX = "channel:price:"
+
+
 def _channel(asset_class: AssetClass, symbol: str) -> str:
-    return f"channel:price:{asset_class.value}:{symbol}"
+    return f"{_CHANNEL_PREFIX}{asset_class.value}:{symbol}"
 
 
 class RedisPriceCache(PriceCachePort):
@@ -56,3 +59,24 @@ class RedisPriceCache(PriceCachePort):
             if message["type"] != "message":
                 continue
             yield json.loads(message["data"])
+
+    async def subscribe_all(self) -> AsyncIterator[dict]:
+        """모든 자산군·종목의 틱을 패턴 구독으로 받는다 (API 프로세스의 앱 WebSocket 릴레이용).
+        채널 이름에서 자산군을 읽어 "asset_class"를 붙여 yield한다.
+        """
+        redis = get_redis()
+        pubsub = redis.pubsub()
+        try:
+            await pubsub.psubscribe(f"{_CHANNEL_PREFIX}*")
+            async for message in pubsub.listen():
+                if message["type"] != "pmessage":
+                    continue
+                asset_class = message["channel"][len(_CHANNEL_PREFIX):].split(":", 1)[0]
+                try:
+                    data = json.loads(message["data"])
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(data, dict):
+                    yield {"asset_class": asset_class, **data}
+        finally:
+            await pubsub.aclose()

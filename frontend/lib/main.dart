@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/auth/auth_state_provider.dart';
+import 'core/di/providers.dart';
 import 'core/theme/app_theme.dart';
 import 'features/account/presentation/login_screen.dart';
 import 'features/dashboard/presentation/dashboard_screen.dart';
@@ -43,14 +44,14 @@ class _SplashScreen extends StatelessWidget {
   }
 }
 
-class RootShell extends StatefulWidget {
+class RootShell extends ConsumerStatefulWidget {
   const RootShell({super.key});
 
   @override
-  State<RootShell> createState() => _RootShellState();
+  ConsumerState<RootShell> createState() => _RootShellState();
 }
 
-class _RootShellState extends State<RootShell> {
+class _RootShellState extends ConsumerState<RootShell> {
   int _index = 0;
 
   static const _tabs = [
@@ -77,6 +78,13 @@ class _RootShellState extends State<RootShell> {
 
   @override
   Widget build(BuildContext context) {
+    // 백엔드 알림(주문 체결/거부 등)을 어느 탭에 있든 아래쪽 알림줄로 보여준다.
+    ref.listen<AsyncValue<Map<String, dynamic>>>(liveNotificationsProvider, (_, next) {
+      final message = next.valueOrNull?['message'];
+      if (message is String) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
+      }
+    });
     final content = IndexedStack(index: _index, children: _tabs);
     final isWide = MediaQuery.sizeOf(context).width >= _wideBreakpoint;
 

@@ -7,27 +7,34 @@
 
 ---
 
-## 1. 현재 상태 (코드 기준 정확한 평가)
+## 1. 현재 상태 (코드 기준 정확한 평가, 2026-12-05 갱신)
+
+> 이 절은 처음 기획할 때의 상태를 적어 둔 것이었는데 4·5절과 어긋나 있어서 코드 기준으로 다시 적었다.
+> 아래 3절의 "문제/제안"은 처음 기획 당시의 기록이다.
 
 | 화면 | 파일 | 상태 |
 | :--- | :--- | :--- |
-| 로그인 | `account/presentation/login_screen.dart` | ⬜ 자리표시자만 있음. 폼 없음. **`main.dart`가 저장된 토큰 유무와 무관하게 항상 `RootShell`(메인 탭)을 바로 보여줘서, 이 화면 자체에 도달할 방법이 현재 없음** |
-| 대시보드 | `dashboard/presentation/dashboard_screen.dart` | 🟡 절반만. 비상 정지 버튼(확인 다이얼로그 포함)은 완전히 동작. 계좌 요약/손익 부분은 텍스트 자리표시자 |
-| 내 전략 | `strategy/presentation/strategy_list_screen.dart` | ✅ 실제 구현됨. `GET /strategies` 연동, 리스트로 이름/심볼/상태 표시 |
-| 시세 | `market_watch/presentation/market_watch_screen.dart` | ✅ 실제 구현됨 (다만 매우 단순 — 가격 숫자 하나만 표시) |
-| 주문 내역 | `orders/presentation/orders_screen.dart` | ⬜ 자리표시자만 있음 |
-| 설정 | `settings/presentation/settings_screen.dart` | ⬜ 자리표시자만 있음 |
+| 로그인 | `account/presentation/login_screen.dart` | ✅ 폼 + `POST /auth/login`. `main.dart`가 `authStateProvider`로 로그인 화면/메인 탭을 전환 |
+| 대시보드 | `dashboard/presentation/dashboard_screen.dart` | ✅ 비상 정지 버튼·상태, 오늘 손익, 보유 포지션 |
+| 내 전략 | `strategy/presentation/strategy_list_screen.dart`, `strategy_form_screen.dart` | ✅ 목록, 켜기/끄기, 생성·수정·삭제 폼, 종목 검색·현재가 조회 |
+| 시세 | `market_watch/presentation/market_watch_screen.dart` | 🟡 가격 숫자 하나만 표시 (차트·관심종목 없음) |
+| 주문 내역 | `orders/presentation/orders_screen.dart` | ✅ 당겨서 새로고침, `unknown`은 '확인 필요'로 표시 |
+| 설정 | `settings/presentation/settings_screen.dart` | 🟡 로그아웃 버튼만 (거래 모드 표시는 자리표시자) |
 
-### 네트워크 레이어의 미완성 지점
-- `ApiClient`(Dio): 401 응답을 받아도 **토큰 삭제/로그인 화면 이동이 안 됨** (인터셉터에 TODO로 표시됨)
-- `LiveWsClient`: 연결 끊기면 **항상 고정 3초 뒤 재연결** (지수 백오프 없음, TODO로 표시됨)
+### 네트워크 레이어
+- `ApiClient`(Dio): 401 응답 시 `onUnauthorized` → `authStateProvider.logout()` → 로그인 화면 ✅
+- `LiveWsClient`: 저장된 토큰을 `/ws/live?token=...`으로 보내고, 서버가 4401로 거부하면 재연결 대신 로그아웃 ✅
+  (예전에는 토큰 없이 연결해 항상 거부됐다). 끊기면 1초 → 30초 지수 백오프로 재연결 ✅
+- 실시간 알림: 백엔드 알림(주문 체결/거부/확인 필요 등)을 `liveNotificationsProvider`로 받아 하단 알림줄로 표시 ✅
+- 시세 틱 실시간 릴레이: 백엔드가 종목당 0.5초마다 최신 틱을 `type: price`로 보내고, 전략 메뉴의 "실시간 시세"가
+  `MarketWatchScreen`을 연다 ✅ (실제 기기에서는 확인 안 함)
 
 ### 이미 잘 잡혀 있는 것 (그대로 유지)
 - **아키텍처 패턴**: `feature/data`(Repository + Riverpod Provider) · `feature/domain`(모델) ·
   `feature/presentation`(화면) 3계층 분리가 일관되게 지켜지고 있음 — 새 화면도 이 패턴을 따르면 됨
 - **테마**: Material 3, 라이트/다크 모두 시드 컬러(진한 그린, `0xFF1B5E20`) 기반 구성 완료
-- **실시간 시세**: `/ws/live` 구독 → `priceTickStreamProvider`로 심볼별 필터링하는 패턴이 이미
-  검증되어 있어서, 주문 상태 실시간 업데이트 등에도 그대로 재사용 가능
+- **실시간 구독 패턴**: `/ws/live` 구독 → `type`으로 필터링하는 provider 패턴(`priceTickStreamProvider`,
+  `liveNotificationsProvider`). 알림과 시세 틱 모두 백엔드 Redis Pub/Sub 릴레이로 전달된다 (1절 참고)
 
 ---
 

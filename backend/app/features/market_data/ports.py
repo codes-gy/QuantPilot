@@ -25,3 +25,8 @@ class PriceCachePort(ABC):
         여러 심볼을 동시에 구독하므로 "symbol" 필드로 어느 종목의 틱인지 구분해야 한다.
         """
         ...
+
+    @abstractmethod
+    def subscribe_all(self) -> AsyncIterator[dict]:
+        """모든 종목의 틱을 {"asset_class", "symbol", "price", "volume", "timestamp"} dict로 yield."""
+        ...
