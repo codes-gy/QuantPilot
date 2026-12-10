@@ -12,7 +12,7 @@ dependencies:
   cupertino_icons: ^1.0.8
 
   # 상태 관리
-  flutter_riverpod: ^2.6.1
+  flutter_riverpod: ^3.5.0
 
   # 백엔드 REST 통신
   dio: ^5.7.0
