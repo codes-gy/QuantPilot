@@ -21,7 +21,7 @@ dependencies:
   web_socket_channel: ^3.0.1
 
   # JWT 액세스 토큰 저장 (일반 SharedPreferences가 아닌 암호화 저장소 사용)
-  flutter_secure_storage: ^9.2.2
+  flutter_secure_storage: ^11.2.0
 
   # 시세 차트
   fl_chart: ^0.69.0
