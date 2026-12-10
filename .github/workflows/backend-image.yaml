@@ -31,7 +31,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       # latest = 서버가 받는 기본 태그, sha = 문제가 생겼을 때 이전 버전으로 되돌리는 용도
       - name: Build & push
