@@ -35,7 +35,7 @@ jobs:
 
       # latest = 서버가 받는 기본 태그, sha = 문제가 생겼을 때 이전 버전으로 되돌리는 용도
       - name: Build & push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: backend
           platforms: linux/amd64
