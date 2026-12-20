@@ -25,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # 버전을 고정한다. stable을 따라가면 새 릴리스(3.50.1)에서 코드 변경 없이 analyze가 깨졌다
       # (package:flutter/material.dart 폐기 info 15건). 3.44.0(Dart 3.12.0)은 pubspec의 SDK 하한(^3.12.0)과
