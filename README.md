@@ -2,7 +2,7 @@
 
 > 실시간 시세로 전략을 평가해 KIS(국내 주식)·Upbit(코인) 주문까지 자동으로 내는 1인용 자동매매 백엔드 + Flutter 앱.
 > 주문 직전 리스크 재확인, 모의/실전 데이터 분리, 결과 불명 주문 재전송 금지, 체결 중복 반영 방지, 체결 반영 원자성을
-> 백엔드 테스트 278개(Postgres·Redis 포함)와 장애 시나리오 테스트로 확인합니다.
+> 백엔드 테스트 326개(Postgres·Redis 포함)와 장애 시나리오 테스트로 확인합니다.
 
 <!-- TODO: 시연 GIF/스크린샷 경로가 생기면 여기에 추가 (현재 저장소에 없음) -->
 
@@ -39,6 +39,8 @@
 | 장애 상황(네트워크 오류, 워커 재시작, 폴링 중복)을 묶어 확인하는 테스트가 없음 | 주문 경로 전체를 도는 시나리오 테스트 7개 (작성 중 폴링 루프 버그 1건 수정) | [기록](./docs/troubleshooting/failure-scenarios.md) |
 | 부분체결이 나뉜 주문을 누적 평균가로 반영하고, KIS 응답에 우리 주문이 없으면 다른 주문 행을 씀 (4차 리뷰) | 구간 단가 계산, 주문번호가 같은 행만 사용 | 평단가 70,720 → 71,200, [기록](./docs/troubleshooting/partial-fill-settled-at-cumulative-average.md) |
 | 폴링 중 한 주문 오류 뒤 rollback이 나머지 주문 확인을 멈춤 (4차 리뷰) | 주문 키만 들고 돌며 주문마다 다시 읽기 | Postgres 테스트 1 failed → passed, [기록](./docs/troubleshooting/poll-loop-stops-after-rollback.md) |
+| 큐에 밀린 같은 종목 주문이 함께 실행되면 한도 확인을 나란히 통과하고, 미체결 매도를 빼지 않아 같은 보유분을 두 번 팔 수 있음 | 종목 단위 advisory lock 안에서 확인과 기록, 미체결 매도 차감, 주문 task 30초 만료 ([ADR 0019](./docs/adr/0019-check-and-record-orders-under-symbol-lock.md)) | Postgres 동시 실행에서 3건 전송이 1건으로 |
+| 누적 체결 수량이 줄어든 조회 결과를 저장해 다음 조회에서 같은 체결을 다시 반영 | 줄어든 수량은 저장하지 않고, 끝났다는 응답이면 `unknown`으로 남김 (ADR 0019) | 10주 주문의 포지션 14주가 10주로 |
 | 체결 반영 도중 워커가 죽으면 체결이 포지션에서 빠지거나 같은 수량을 다시 팔 수 있음 | 주문 행 + 포지션을 한 트랜잭션으로 커밋, 손익·알림은 커밋 뒤 ([ADR 0015](./docs/adr/0015-settle-fills-in-one-transaction.md)) | 종료 흉내 테스트 2 failed → passed, [기록](./docs/troubleshooting/fill-lost-when-worker-dies-mid-settlement.md) |
 | 시세 틱이 앱까지 오지 않고 시세 화면은 열 수도 없음 | API 패턴 구독 + 종목당 0.5초마다 최신 틱만 전송, 전략 메뉴에서 화면 열기 ([ADR 0016](./docs/adr/0016-relay-price-ticks-with-per-symbol-throttle.md)) | 틱 50개 → 앱 1~2건, [기록](./docs/troubleshooting/price-ticks-never-reach-app.md) |
 | pubspec의 Dart ^3.13 요구가 툴체인(3.12)과 맞지 않고 CI는 stable을 따라가다 깨짐 | 확인한 하한 ^3.12.0, CI Flutter 3.44.0 고정 | [기록](./docs/troubleshooting/flutter-sdk-constraint-vs-toolchain.md) |
@@ -51,8 +53,8 @@
 - **Live 모드 기동 안전장치**: 실전 모드인데 기본 시크릿 키나 빈 KIS 자격증명이면 api, celery-worker,
   celery-beat, strategy-runner, ingestor 모두 기동 자체를 거부
 - **비상 정지(kill switch)**: 버튼 한 번으로 모든 신규 주문 즉시 차단
-- **포지션 한도/손절**: 포지션 한도(보유 수량 + 미체결 매수 + 이번 주문)는 주문 직전 워커가 DB 기준으로
-  다시 확인하고, 한도를 모르면 매수를 거부합니다. 손절은 전략 러너가 매 틱 평가해 매도 신호를 냅니다
+- **포지션 한도/손절**: 포지션 한도(보유 수량 + 미체결 매수 + 이번 주문)와 매도 한도(보유 수량 - 미체결 매도)는 주문 직전
+  워커가 종목 단위 잠금 안에서 DB 기준으로 다시 확인하고, 한도를 모르면 매수를 거부합니다. 손절은 전략 러너가 매 틱 평가해 매도 신호를 냅니다
 - **결과 불명 주문 보호**: 브로커 응답을 못 받은 주문은 다시 보내지 않고 `unknown`으로 남겨, 사람이
   확인할 때까지 같은 종목 신규 주문을 막습니다
 - **체결 중복 반영 방지**: 체결 확인 폴링은 Redis 락으로 한 번에 하나만 돌고, 겹치더라도 주문 행을 먼저 갱신한 쪽만
@@ -125,7 +127,7 @@ pytest -v
 
 DB/Redis 없이도 통과합니다 (RiskGuard/OrderExecutionFacade는 포트 인터페이스에만 의존하도록
 설계되어 있어, 테스트에서는 인메모리 fake로 대체합니다). 이 경우 Postgres가 필요한 `tests/db`와 실제 Redis가
-필요한 테스트는 건너뜁니다 (235 passed, 43 skipped). 장애 시나리오만 돌리려면 `pytest tests/scenarios -v`.
+필요한 테스트는 건너뜁니다 (274 passed, 52 skipped). 장애 시나리오만 돌리려면 `pytest tests/scenarios -v`.
 
 마이그레이션, 저장소의 모드 필터, 동시 폴링, Redis 락·알림 릴레이까지 확인하려면 **비어 있는 테스트 전용**
 Postgres와 Redis를 지정합니다 (DB 테스트가 스키마를 지웠다 다시 만듭니다):
@@ -135,7 +137,7 @@ docker run -d --rm --name qp-test-pg -e POSTGRES_USER=qp -e POSTGRES_PASSWORD=qp
   -e POSTGRES_DB=qp -p 127.0.0.1:55433:5432 postgres:16-alpine
 docker run -d --rm --name qp-test-redis -p 127.0.0.1:56379:6379 redis:7-alpine
 QUANTPILOT_TEST_DATABASE_URL=postgresql+asyncpg://qp:qp@127.0.0.1:55433/qp \
-QUANTPILOT_TEST_REDIS_URL=redis://127.0.0.1:56379/0 pytest -v   # 278 passed
+QUANTPILOT_TEST_REDIS_URL=redis://127.0.0.1:56379/0 pytest -v   # 326 passed
 ```
 
 Flutter 앱: `cd frontend && flutter analyze && flutter test` (40개, Flutter 3.44.0 / Dart 3.12 이상).
@@ -154,7 +156,7 @@ Flutter 앱: `cd frontend && flutter analyze && flutter test` (40개, Flutter 3.
 | 실시간 알림·시세 | 주문 체결/거부/확인 필요 → 앱 알림줄, 시세 틱 → 실시간 시세 화면 (Redis Pub/Sub → API → `/ws/live`) | ✅ |
 | 일일 손실 한도 | 전체 계좌 단위 서킷브레이커 (매도 체결마다 실현손익 누적, 한도 초과 시 kill switch 자동 발동) | ✅ |
 | Kill switch 감사 로그 | 발동 사유를 Postgres에 영구 기록 (`GET /api/v1/risk/kill-switch/history`) | ✅ |
-| 테스트 | 백엔드 278개 (DB·Redis 없이 235개 + Postgres·Redis 필요 43개), 장애 시나리오 7개 포함 / Flutter 40개 | ✅ |
+| 테스트 | 백엔드 326개 (DB·Redis 없이 274개 + Postgres·Redis 필요 52개), 장애 시나리오 7개 포함 / Flutter 40개 | ✅ |
 | 백테스트 | `POST /api/v1/backtests`로 요청, `GET /api/v1/backtests`와 `/backtests/{id}`로 조회. 수익률, 최대 낙폭, 승률, 거래 목록, 단순 보유 비교. 앱은 전략 메뉴의 백테스트에서 실행하고 결과를 본다 | 완료 (코인만, 국내 주식은 과거 시세 미지원) |
 | 관측성 | JSON 구조화 로그, 주문 지표(`/api/v1/metrics`) | ✅ |
 | CI | GitHub Actions — 백엔드: ruff + import 스모크 + pytest (Postgres·Redis 서비스 포함), 프론트엔드: Flutter 3.44.0 고정 `analyze` + `test`, CodeQL(Python), Dependabot | ✅ |

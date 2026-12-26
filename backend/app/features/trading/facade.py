@@ -126,7 +126,7 @@ class OrderExecutionFacade:
         try:
             await self._uow.lock_symbol(symbol)
 
-            # 1. 멱등성 체크 — 같은 client_order_id가 다시 들어오면 브로커로 다시 보내지 않는다.
+            # 1. 멱등성 체크. 같은 client_order_id가 다시 들어오면 브로커로 다시 보내지 않는다.
             #    PENDING으로 남은 주문도 마찬가지다: 이전 시도가 브로커 호출 도중 죽었다면 실제로는
             #    접수됐을 수 있으므로, 재전송 대신 그대로 돌려주고 사람이 확인하게 한다.
             existing = await self._orders.get_by_client_order_id(client_order_id)
@@ -140,17 +140,17 @@ class OrderExecutionFacade:
                     logger.info("order already processed, skipping resubmission: %s", client_order_id)
                 return existing
 
-            # 2. 리스크 재확인 — kill switch는 신호 평가 시점과 실행 시점 사이에 바뀔 수 있어
+            # 2. 리스크 재확인. kill switch는 신호 평가 시점과 실행 시점 사이에 바뀔 수 있어
             #    반드시 여기서 다시 체크한다.
             await self._risk_guard.assert_can_trade()
 
-            # 2-1. 포지션 한도/보유 수량 재확인 — 신호 평가 시점의 판단을 믿지 않고, 주문 직전에
+            # 2-1. 포지션 한도/보유 수량 재확인. 신호 평가 시점의 판단을 믿지 않고, 주문 직전에
             #      DB의 보유 수량과 미체결 수량으로 다시 계산한다.
             await self._assert_position_limits(
                 symbol=symbol, side=side, quantity=quantity, max_position_size=max_position_size
             )
 
-            # 3. 주문 레코드 선기록 (status=pending) — 브로커 호출 전에 먼저 남겨야 감사 추적이 된다.
+            # 3. 주문 레코드 선기록 (status=pending). 브로커 호출 전에 먼저 남겨야 감사 추적이 된다.
             order = await self._orders.add(
                 Order(
                     client_order_id=client_order_id,

@@ -41,4 +41,5 @@ KIS `place_order`는 httpx 타임아웃·연결 오류를 `BrokerAPIError`로 �
 - 결과 불명 주문은 로그에 `outcome UNKNOWN at broker`로 남고, 해당 종목의 다음 주문은 막힌다.
 - 워커가 브로커 호출 도중 죽어 남은 `pending`도 같은 방식으로 막힌다 (1GB 서버의 메모리 상한 재시작 포함).
 - Flutter 주문 상태에 `unknown`(확인 필요)을 추가했다. 이전 앱은 모르는 상태값에서 예외를 던지므로 앱도 함께 갱신해야 한다.
-- Upbit 어댑터의 `identifier` 기반 중복 확인 경로는 재시도가 없어져 쓰이지 않는다 (Upbit 실연동은 아직 ⬜).
+- Upbit 어댑터의 `identifier` 조회는 재전송이 아니라, 응답이 불확실한 주문이 실제로 접수됐는지 확인하는 데 쓴다
+  (2026-12-27, [ADR 0019](./0019-check-and-record-orders-under-symbol-lock.md)).
