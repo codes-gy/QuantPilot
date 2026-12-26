@@ -317,9 +317,23 @@ class OrderExecutionFacade:
         지금까지 이미 반영된 누적 체결 수량이 들어있다 — 이번 조회로 알아낸
         filled_quantity와의 차이(신규 체결분)만 포지션/손익에 반영해서, 폴링 주기마다
         같은 체결을 중복 반영하지 않는다.
+
+        누적 체결 수량은 줄어들 수 없다. 이미 반영한 수량보다 적게 조회되면 그 값은 저장하지 않는다.
+        저장하면 다음 조회의 차이가 커져 같은 체결을 다시 더한다.
+        - 아직 진행 중이라는 응답: 주문을 그대로 두고 다음 폴링이 다시 확인한다.
+        - 끝났다는 응답: 어느 수량이 맞는지 알 수 없다. 기존 수량과 단가를 지키고 UNKNOWN으로 남겨 사람이 확인한다.
         """
         previously_filled = order.filled_quantity
         previous_avg_price = order.avg_fill_price
+        if filled_quantity < previously_filled:
+            logger.warning(
+                "order %s: broker reported cumulative fill %s (%s) below the recorded %s; keeping the recorded fill",
+                order.client_order_id, filled_quantity, status, previously_filled,
+            )
+            if status in (OrderStatus.PENDING, OrderStatus.ACCEPTED, OrderStatus.PARTIALLY_FILLED):
+                return order
+            status = OrderStatus.UNKNOWN
+            filled_quantity, avg_fill_price = previously_filled, previous_avg_price
         newly_filled = filled_quantity - previously_filled
 
         # 폴링이 겹쳐 돌면(이전 실행이 10초를 넘김 등) 두 작업이 같은 이전 filled_quantity를 읽고

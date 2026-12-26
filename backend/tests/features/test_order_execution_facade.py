@@ -838,6 +838,75 @@ async def test_order_events_are_logged_with_structured_fields(orders, positions,
     )
 
 
+# --- 누적 체결 수량이 줄어든 조회 결과 ---
+
+
+async def _order_partially_filled(orders, positions, kill_switch, polls, notifier=None):
+    """10주 매수 중 4주(@70,000)가 이미 반영된 주문과, 이어질 조회 결과를 내는 파사드."""
+    facade = OrderExecutionFacade(
+        uow=InMemoryUnitOfWork(), orders=orders, positions=positions, notifier=notifier,
+        risk_guard=RiskGuard(kill_switch=kill_switch),
+        broker=FakeBroker(
+            OrderResult(broker_order_id="b1", status="accepted"),
+            fill_status_results=[
+                OrderResult(broker_order_id="b1", status="partially_filled", filled_quantity=4, avg_fill_price=70_000),
+                *polls,
+            ],
+        ),
+    )
+    order = await facade.submit_order(
+        symbol="005930", side="buy", max_position_size=10, asset_class="kr_stock", quantity=10, client_order_id="cid-dec"
+    )
+    return facade, await facade.poll_and_apply_fill(order)
+
+
+async def test_decreased_fill_quantity_is_ignored_and_later_fill_is_counted_once(
+    orders, positions, kill_switch, caplog
+):
+    """4주 반영 뒤 0주로 조회됐다가 10주가 오면 6주만 더해야 한다 (수정 전: 4 + 10 = 14주)."""
+    facade, order = await _order_partially_filled(orders, positions, kill_switch, [
+        OrderResult(broker_order_id="b1", status="accepted", filled_quantity=0),
+        OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=71_200),
+    ])
+
+    order = await facade.poll_and_apply_fill(order)
+    assert (order.status, order.filled_quantity, order.avg_fill_price) == ("partially_filled", 4, 70_000)
+    assert [r for r in caplog.records if r.levelname == "WARNING" and "cid-dec" in r.getMessage()]
+
+    order = await facade.poll_and_apply_fill(order)
+    assert (order.status, order.filled_quantity) == (OrderStatus.FILLED, 10)
+    position = await positions.get_by_symbol("005930")
+    assert position.quantity == 10
+    assert position.avg_entry_price == pytest.approx(71_200)
+
+
+@pytest.mark.parametrize("status", ["filled", "cancelled", "rejected", "unknown"])
+async def test_decreased_fill_with_final_status_is_left_for_a_human(
+    orders, positions, kill_switch, notifier, status
+):
+    """끝났다는 응답의 체결 수량이 이미 반영한 수량보다 적으면 어느 쪽이 맞는지 알 수 없다.
+    기존 수량과 단가를 지키고 unknown으로 남겨 사람이 확인하게 한다."""
+    facade, order = await _order_partially_filled(orders, positions, kill_switch, [
+        OrderResult(broker_order_id="b1", status=status, filled_quantity=0),
+    ], notifier)
+
+    order = await facade.poll_and_apply_fill(order)
+
+    assert (order.status, order.filled_quantity, order.avg_fill_price) == (OrderStatus.UNKNOWN, 4, 70_000)
+    assert (await positions.get_by_symbol("005930")).quantity == 4
+    assert notifier.events[-1][0] == "order_unknown"
+    assert await orders.list_pending() == []
+
+
+async def test_cancelled_with_the_same_fill_quantity_still_closes_normally(orders, positions, kill_switch):
+    facade, order = await _order_partially_filled(orders, positions, kill_switch, [
+        OrderResult(broker_order_id="b1", status="cancelled", filled_quantity=4, avg_fill_price=70_000),
+    ])
+    order = await facade.poll_and_apply_fill(order)
+    assert (order.status, order.filled_quantity) == (OrderStatus.CANCELLED, 4)
+    assert (await positions.get_by_symbol("005930")).quantity == 4
+
+
 # --- 매도 한도: 미체결 매도 차감 ---
 
 
