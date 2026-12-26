@@ -26,5 +26,9 @@ class SymbolNotFoundError(QuantPilotError):
     """증권사/거래소에 없는 종목코드."""
 
 
+class HistoricalPriceError(QuantPilotError):
+    """과거 시세를 가져오지 못함. 메시지는 앱 화면에 그대로 보여 준다."""
+
+
 class StrategyEvaluationError(QuantPilotError):
     """전략 조건 평가 중 오류."""
