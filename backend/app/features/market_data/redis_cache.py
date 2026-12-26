@@ -54,11 +54,15 @@ class RedisPriceCache(PriceCachePort):
         """
         redis = get_redis()
         pubsub = redis.pubsub()
-        await pubsub.subscribe(*[_channel(asset_class, s) for s in symbols])
-        async for message in pubsub.listen():
-            if message["type"] != "message":
-                continue
-            yield json.loads(message["data"])
+        try:
+            await pubsub.subscribe(*[_channel(asset_class, s) for s in symbols])
+            async for message in pubsub.listen():
+                if message["type"] != "message":
+                    continue
+                yield json.loads(message["data"])
+        finally:
+            # 러너는 주기마다 구독을 새로 만든다. 닫지 않으면 그때마다 연결이 하나씩 남는다.
+            await pubsub.aclose()
 
     async def subscribe_all(self) -> AsyncIterator[dict]:
         """모든 자산군·종목의 틱을 패턴 구독으로 받는다 (API 프로세스의 앱 WebSocket 릴레이용).

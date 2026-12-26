@@ -185,3 +185,34 @@ def test_ingestor_ticks_reach_app_websocket_with_rate_limit(monkeypatch):
     assert 1 <= len(prices) <= 2, prices
     assert all(p["type"] == "price" and p["symbol"] == "005930" and p["asset_class"] == "kr_stock" for p in prices)
     assert prices[-1]["price"] == 70_049
+
+
+@pytest.mark.skipif(not os.environ.get("QUANTPILOT_TEST_REDIS_URL"), reason="needs QUANTPILOT_TEST_REDIS_URL")
+@pytest.mark.parametrize("ending", ["timeout", "aclose"])
+async def test_runner_subscription_returns_its_connection(monkeypatch, ending):
+    """러너는 30초마다 구독을 새로 만든다. 끝난 구독이 연결을 돌려주지 않으면 Redis 연결이 계속 쌓인다."""
+    from redis.asyncio import Redis
+
+    from app.features.broker.base import AssetClass, Tick
+    from app.features.market_data import redis_cache
+
+    redis = Redis.from_url(os.environ["QUANTPILOT_TEST_REDIS_URL"], decode_responses=True)
+    monkeypatch.setattr(redis_cache, "get_redis", lambda: redis)
+    cache = redis_cache.RedisPriceCache()
+    channel = redis_cache._channel(AssetClass.KR_STOCK, "LEAKTEST")
+
+    for _ in range(3):
+        subscription = cache.subscribe(AssetClass.KR_STOCK, ["LEAKTEST"])
+        if ending == "timeout":  # 러너의 주기 끝: 다음 틱을 기다리다 취소된다
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(anext(subscription), 0.2)
+        else:
+            waiting = asyncio.create_task(anext(subscription))
+            await asyncio.sleep(0.2)
+            await cache.cache_tick(AssetClass.KR_STOCK, Tick(symbol="LEAKTEST", price=1, volume=1, timestamp=1))
+            assert (await asyncio.wait_for(waiting, 5))["price"] == 1
+        await subscription.aclose()
+
+    subscribers = dict(await redis.pubsub_numsub(channel))[channel]
+    await redis.aclose()
+    assert subscribers == 0
