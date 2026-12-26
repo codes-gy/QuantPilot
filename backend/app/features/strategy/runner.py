@@ -20,7 +20,6 @@ import uuid
 from collections import defaultdict
 
 from app.core.config import get_settings
-from app.core.exceptions import RiskLimitExceededError
 from app.core.logging import configure_logging, get_logger
 from app.db.session import AsyncSessionLocal
 from app.features.broker.base import AssetClass
@@ -28,7 +27,8 @@ from app.features.market_data.factory import get_price_cache
 from app.features.notification.factory import get_notification_service
 from app.features.risk.guard import RiskGuard
 from app.features.risk.redis_repository import RedisDailyPnlRepository, RedisKillSwitchRepository
-from app.features.strategy.engine import MarketSnapshot, Signal, evaluate_entry, evaluate_exit
+from app.features.strategy.decision import Holding, append_price, decide, may_submit
+from app.features.strategy.engine import MarketSnapshot
 from app.features.strategy.models import Strategy
 from app.features.strategy.repository import SqlAlchemyStrategyRepository
 from app.features.strategy.submit_guard import SubmitGuard
@@ -38,7 +38,6 @@ from app.features.trading.tasks import submit_order_task
 logger = get_logger(__name__)
 
 REFRESH_INTERVAL_SECONDS = 30
-MAX_PRICE_HISTORY = 200
 # 중복 제출/손절 후 즉시 재매수 방지 (규칙은 submit_guard.py 참고).
 _submit_guard = SubmitGuard()
 
@@ -65,52 +64,29 @@ async def _current_position_qty_and_entry(symbol: str) -> tuple[float, float] | 
 async def _evaluate_strategy(
     strategy: Strategy, snapshot: MarketSnapshot, risk_guard: RiskGuard
 ) -> None:
+    """판단은 decision.py(백테스트와 공용)에 맡기고, 여기서는 조회와 주문 제출만 한다.
+
+    손절 판단도 decide가 risk.guard의 같은 함수로 하므로 risk_guard는 여기서 쓰지 않는다.
+    """
     position = await _current_position_qty_and_entry(strategy.symbol)
-    signal = Signal.HOLD
-
-    # 1. 보유 포지션이 있으면 손절 조건부터 확인 — exit_rule과 무관하게 항상 강제 청산.
-    if position is not None:
-        qty, entry_price = position
-        try:
-            await risk_guard.check_stop_loss(
-                strategy.symbol, entry_price, snapshot.price, strategy.stop_loss_pct
-            )
-        except RiskLimitExceededError as exc:
-            logger.warning("stop-loss triggered: %s", exc)
-            signal = Signal.SELL
-
-    # 2. 손절이 아니면 전략의 exit_rule로 일반 청산 신호 평가.
-    if signal is Signal.HOLD and position is not None and strategy.exit_rule:
-        signal = evaluate_exit(strategy.exit_rule, snapshot)
-
-    # 3. 청산 신호가 없고, 기존 포지션도 없을 때만 신규 진입(entry_rule) 평가.
-    #    (포지션이 이미 있는데 추가 매수하는 피라미딩은 이 엔진에서 아직 지원하지 않음)
-    if signal is Signal.HOLD and position is None and strategy.entry_rule:
-        candidate = evaluate_entry(strategy.entry_rule, snapshot)
-        _submit_guard.entry_evaluated(strategy.id, candidate)
-        # TODO: 지금은 max_position_size 전량을 한 번에 매수하는 단순 사이징이다.
-        #       분할 매수/자금 배분 등 정교한 사이징 규칙은 이후 개선 대상.
-        # 포지션 한도(보유 수량 + 미체결 매수 + 이번 수량)는 주문 직전 워커의 OrderExecutionFacade가
-        # DB 기준으로 확인한다. 예전에는 여기서도 check_position_size(0 + 한도, 한도)를 불렀는데,
-        # 포지션이 없을 때만 진입하므로 항상 통과하는 검사라 지웠다 (피라미딩을 넣을 때 다시 설계).
-        signal = candidate
-
-    if signal is Signal.HOLD:
-        return
+    holding = Holding(*position) if position is not None else None
+    decision = decide(strategy, snapshot, holding)
+    if decision.reason == "stop_loss":
+        logger.warning("stop-loss triggered: %s", decision.detail)
 
     # 중복 주문 방지: 방향별 쿨다운/재진입 대기 중이거나, 이 종목에 아직 체결/취소되지 않은
     # 주문이 있으면 이번 신호는 건너뛴다 (체결이 확정돼 포지션이 갱신된 뒤 다음 틱에서 다시 판단).
-    if not _submit_guard.allows(strategy.id, signal, time.monotonic()):
+    if not may_submit(decision, strategy.id, _submit_guard, time.monotonic()):
         return
     if await _has_open_order(strategy.symbol):
         return
 
-    quantity = position[0] if signal is Signal.SELL and position is not None else strategy.max_position_size
+    signal = decision.signal
     submit_order_task.delay(
         client_order_id=str(uuid.uuid4()),
         symbol=strategy.symbol,
         side=signal.value,
-        quantity=quantity,
+        quantity=decision.quantity,
         asset_class=strategy.asset_class,
         strategy_id=strategy.id,
     )
@@ -171,9 +147,7 @@ async def _run_asset_class(asset_class: AssetClass, risk_guard: RiskGuard) -> No
 
             symbol = data["symbol"]
             history = price_history[symbol]
-            history.append(data["price"])
-            if len(history) > MAX_PRICE_HISTORY:
-                del history[: len(history) - MAX_PRICE_HISTORY]
+            append_price(history, data["price"])
 
             snapshot = MarketSnapshot(symbol=symbol, price=data["price"], price_history=list(history))
 

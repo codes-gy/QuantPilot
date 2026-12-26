@@ -17,6 +17,19 @@ from app.features.risk.ports import DailyPnlRepository, KillSwitchAuditLogReposi
 logger = get_logger(__name__)
 
 
+def stop_loss_violation(
+    symbol: str, entry_price: float, current_price: float, stop_loss_pct: float
+) -> str | None:
+    """손절 기준에 닿았으면 그 설명을, 아니면 None을 돌려준다.
+
+    러너와 백테스트가 함께 쓰는 판단(strategy/decision.py)이 부르는 순수 함수다.
+    """
+    loss_pct = (entry_price - current_price) / entry_price
+    if loss_pct >= stop_loss_pct:
+        return f"{symbol} stop-loss triggered: -{loss_pct:.2%} >= -{stop_loss_pct:.2%}"
+    return None
+
+
 class RiskGuard:
     def __init__(
         self,
@@ -47,11 +60,9 @@ class RiskGuard:
         await self._kill_switch.release()
 
     async def check_stop_loss(self, symbol: str, entry_price: float, current_price: float, stop_loss_pct: float) -> None:
-        loss_pct = (entry_price - current_price) / entry_price
-        if loss_pct >= stop_loss_pct:
-            raise RiskLimitExceededError(
-                f"{symbol} stop-loss triggered: -{loss_pct:.2%} >= -{stop_loss_pct:.2%}"
-            )
+        violation = stop_loss_violation(symbol, entry_price, current_price, stop_loss_pct)
+        if violation is not None:
+            raise RiskLimitExceededError(violation)
 
     async def check_position_size(self, requested_qty: float, max_position_size: float) -> None:
         if requested_qty > max_position_size:

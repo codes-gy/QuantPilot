@@ -56,9 +56,10 @@ flowchart LR
 | `ingestor` | 장시간 유지되는 WebSocket 연결 | Celery task는 짧은 실행 단위에 최적화, 상시 연결에는 부적합 |
 | `strategy-runner` | Redis pub/sub을 구독하는 반응형 루프 | 동일하게 상시 실행이 필요, 폴링 대신 이벤트 기반으로 지연 최소화 |
 | `celery-worker` | 주문 제출/취소 — 부수효과 + 재시도/멱등성 필요 | Celery의 재시도·큐잉이 정확히 이 용도에 맞음 |
+| `celery-backtest-worker` | 백테스트 실행 (`backtest` 큐, 동시 실행 1개) | Celery를 쓰되 `celery-worker`와 큐를 나눈다. 같은 워커에서 돌면 백테스트가 끝날 때까지 주문과 체결 확인이 밀린다 |
 | `celery-beat` | KIS 토큰 갱신, 정산 등 정기 작업 | 스케줄링이 핵심 요구사항 |
 
-`docker-compose.yml`에 다섯 개 서비스(api, ingestor, strategy-runner, celery-worker, celery-beat) + postgres + redis로 정의되어 있다.
+`docker-compose.yml`에 여섯 개 서비스(api, ingestor, strategy-runner, celery-worker, celery-backtest-worker, celery-beat) + postgres + redis로 정의되어 있다.
 
 ## 4. 데이터 흐름
 
@@ -67,7 +68,8 @@ flowchart LR
 3. **리스크 체크**: 러너는 매 틱 손절 조건을 평가해 매도 신호를 낸다 (손절 → 청산 규칙 → 진입 규칙 순서, 쿨다운·미체결 주문 확인 후 제출). 포지션 한도는 주문 직전에 워커의 `OrderExecutionFacade`가 `risk/guard.py`의 `RiskGuard`로 kill switch 확인, 포지션 한도(보유 수량 + 미체결 매수 + 이번 수량, 실행 시점의 활성 전략 설정 기준)와 매도 수량(보유 수량 이내)을 다시 확인한다
 4. **주문 실행**: 통과한 신호는 `trading/tasks.py`의 Celery task로 위임 → `broker/factory.py`가 `TRADING_MODE`(paper/live)와 자산군에 따라 어댑터를 선택(KIS 모의/실전, Upbit 실전, paper 코인은 시뮬레이션 체결) → 결과를 `orders` 테이블에 기록. KIS처럼 접수와 체결이 분리된 브로커는 celery-beat가 10초마다 체결을 확인한다 (단일 실행 락 + 주문 행 조건부 갱신, [ADR 0012](./docs/adr/0012-single-flight-fill-poll-with-conditional-update.md))
 5. **클라이언트 갱신**: 알림(주문 체결/거부/확인 필요 등)은 어느 프로세스에서 생기든 Redis Pub/Sub `channel:notifications`로 발행되고, API 프로세스의 릴레이가 구독해 `/ws/live?token=<JWT>`에 연결된 Flutter 앱으로 보낸다 ([ADR 0014](./docs/adr/0014-relay-notifications-through-redis-pubsub.md)). 시세 틱은 API 프로세스가 `channel:price:*`를 패턴 구독해 종목별 최신 틱만 `PRICE_RELAY_INTERVAL_SECONDS`(기본 0.5초)마다 `type: price`로 보낸다 ([ADR 0016](./docs/adr/0016-relay-price-ticks-with-per-symbol-throttle.md))
-6. **이력 저장**: 체결 이력과 시세 캔들은 PostgreSQL에 저장 — 추후 백테스트/분석에 재사용 (대용량화 시 TimescaleDB 확장 도입 권장)
+6. **이력 저장**: 체결 이력은 PostgreSQL에 저장한다. 시세 캔들은 백테스트가 요청한 구간만 받아 `candles`에 저장한다 (대용량화 시 TimescaleDB 확장 도입 권장)
+7. **백테스트**: `POST /backtests`가 요청을 `backtest_runs`에 적고 `backtest` 큐에 넣으면, 전용 워커가 업비트 공개 캔들(없는 구간만)을 받아 `backtest/engine.py`를 돌린다. 판단은 러너와 같은 `strategy/decision.py`, 체결 반영은 실거래와 같은 `OrderExecutionFacade`가 하되 가상 브로커와 메모리 저장소를 쓴다. 신호가 난 봉의 다음 봉 시가에 체결하고, 앱은 `GET /backtests/{id}`를 주기적으로 조회한다 ([ADR 0018](./docs/adr/0018-backtest-with-live-decision-code.md))
 
 ## 5. 안전장치 설계
 
@@ -75,7 +77,7 @@ flowchart LR
 
 - **모의/실전 분리**: `TRADING_MODE` 환경변수(paper/live)가 유일한 스위치이며 브로커 선택은 `broker/factory.py` 한 곳에서만 분기한다. 데이터도 모드별로 나뉜다: `positions`는 `(trading_mode, symbol)` 단위로 유일하고, `SqlAlchemyOrderRepository`/`SqlAlchemyPositionRepository`는 생성 시 모드를 필수로 받아 그 모드의 행만 읽고 쓴다 (미체결 주문 확인, 체결 폴링 대상, 대시보드 조회 포함). 일일 실현손익 Redis 키도 `daily_pnl:{mode}:{KST 날짜}`로 나뉜다. KIS는 모의투자 전용 서버·자격증명이 별도로 존재하고, Upbit은 모의투자 서버가 없어 `paper` 모드에서는 팩토리가 `broker/upbit/paper.py`의 시뮬레이션 어댑터를 돌려준다. 이 어댑터는 Upbit 주문 API를 호출하지 않고 시세 캐시의 최신가(+수수료 0.05% 가정)로 즉시 체결 결과를 만들며, 최신가가 없으면 주문을 거부한다. 실제 Upbit 어댑터도 `live=False`이면 주문 API 호출 전에 `NotImplementedError`로 막는다 (`broker/upbit/client.py`의 `_require_live`, 이중 방어).
 - **비상 정지(kill switch)**: Redis의 `kill_switch:global` 키 하나로 전체 신규 주문을 즉시 차단. 앱 대시보드에 상시 노출되는 버튼 → `POST /risk/kill-switch/engage` → 이후 모든 주문 경로(`RiskGuard.assert_can_trade`)가 이 값을 먼저 확인한다.
-- **손절/포지션 한도**: 손절(`stop_loss_pct`)은 러너가 `RiskGuard.check_stop_loss`로 매 틱 평가해 매도 신호를 만든다. 포지션 한도(`max_position_size`)는 주문 직전 `OrderExecutionFacade`가 `RiskGuard.check_position_size`로 다시 확인한다 — 전략이 없거나 활성 상태가 아니어서 한도를 모르면 매수를 거부하고, 보유 수량보다 많은 매도도 거부한다. 거부되면 `RiskLimitExceededError`가 나고 브로커는 호출되지 않는다.
+- **손절/포지션 한도**: 손절(`stop_loss_pct`)은 러너가 매 틱 `strategy/decision.py`에서 `risk/guard.py`의 `stop_loss_violation`으로 평가해 매도 신호를 만든다. 포지션 한도(`max_position_size`)는 주문 직전 `OrderExecutionFacade`가 `RiskGuard.check_position_size`로 다시 확인한다 — 전략이 없거나 활성 상태가 아니어서 한도를 모르면 매수를 거부하고, 보유 수량보다 많은 매도도 거부한다. 거부되면 `RiskLimitExceededError`가 나고 브로커는 호출되지 않는다.
 - **일일 손실 한도**: 전략별 손절과는 별개로, 계좌 전체 기준 상위 서킷브레이커. 매도 체결마다 실현손익을 `DailyPnlRepository`(Redis, KST 날짜 기준 자동 리셋)에 누적하고, `DAILY_LOSS_LIMIT_KRW`를 넘으면 `RiskGuard`가 kill switch를 자동 발동한다 — 그 뒤로는 기존 kill switch 경로가 모든 신규 주문을 그대로 차단한다.
 - **Kill switch 감사 로그**: kill switch on/off 상태 자체는 Redis(`KillSwitchRepository`)에 있지만, "언제 왜 발동됐는지"는 별도로 Postgres(`KillSwitchAuditLogRepository`)에 영구 기록한다 — 알림을 놓쳐도 나중에 이력을 되짚어볼 수 있다.
 - **멱등성과 결과 불명 주문**: 모든 주문은 `client_order_id`를 미리 발급하고(`Order.client_order_id` unique 제약), 같은 키로 다시 들어온 주문은 상태와 무관하게 브로커로 다시 보내지 않는다. KIS order-cash에는 이 키를 실어 보낼 필드가 없어 브로커 쪽 멱등성은 없다 — 그래서 주문 task는 자동 재시도하지 않는다. 브로커 응답을 못 받아 접수 여부를 모르는 주문(타임아웃, 해석 불가 응답)은 `unknown` 상태로 남고, 브로커 주문번호 없는 `pending`과 함께 사람이 정리할 때까지 같은 종목 신규 주문을 막는다 (`docs/runbook.md` 4절).
@@ -98,7 +100,7 @@ flowchart LR
 - **조립 지점**: `router.py`(또는 `factory.py`)가 유일하게 구체 어댑터를 선택해 서비스에
   주입한다 — `get_<feature>_service()` 형태의 FastAPI dependency 함수가 그 역할을 한다.
 
-적용 범위: `account`, `risk`, `notification`, `strategy`, `trading`, `market_data`.
+적용 범위: `account`, `risk`, `notification`, `strategy`, `trading`, `market_data`, `backtest`.
 `strategy/engine.py`처럼 순수 함수로만 이루어진 도메인 로직은 애초에 인프라 의존성이
 없어 포트가 필요 없다.
 
@@ -120,6 +122,7 @@ QuantPilot/
 │   │       ├── market_data/        # ports.py, redis_cache.py(어댑터), factory.py(조립), ingestor(상시 프로세스)
 │   │       ├── strategy/           # ports.py, repository.py, service.py, engine.py(순수 도메인), runner(상시 프로세스)
 │   │       ├── trading/            # ports.py(Order/Position), repository.py, service.py, Celery task
+│   │       ├── backtest/           # ports.py, engine.py(시뮬레이션), broker.py(가상 브로커), repository.py, service.py, tasks.py
 │   │       ├── risk/               # ports.py(KillSwitchRepository), redis_repository.py, guard.py
 │   │       └── notification/       # ports.py(NotificationChannel), redis_channel.py(발행 + API 릴레이), factory.py
 │   ├── scripts/                    # 일회성 운영 스크립트 (create_user.py 등)
@@ -135,7 +138,8 @@ QuantPilot/
 ## 8. 다음 단계 후보
 
 - Upbit·KIS 체결 조회를 실제 계좌로 검증 (둘 다 공식 문서 기준 구현, 실계좌 미검증)
-- 전략 엔진 규칙 타입 확장 (RSI, 볼린저밴드 등) 및 백테스트 모듈
+- 전략 엔진 규칙 타입 확장 (RSI, 볼린저밴드 등)
+- 국내 주식 백테스트 (KIS 기간별 시세 어댑터, 실계좌 앱키로 확인 필요)
 - 알림 채널 확장 (푸시 알림, 이메일)
 - 시계열 데이터 규모가 커지면 TimescaleDB 도입 검토
 - 클라우드 인프라 구성 및 배포 자동화(CD)

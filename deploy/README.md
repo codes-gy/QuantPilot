@@ -99,6 +99,8 @@ $C down                                 # 정지 (-v는 DB와 비상 정지 상�
 - 되돌리기 주의: DB 마이그레이션이 추가된 커밋보다 이전으로 되돌리면 옛 코드가 새 DB 구조와 맞지 않을 수 있습니다.
 - 업데이트 주의: 포지션 모드 분리 마이그레이션(`c3f1a9d2e7b4`)은 기존 포지션이 모의/실전 중 어느 쪽인지 알 수 없으면
   `migrate`가 실패하고 나머지 서비스가 뜨지 않습니다. [`docs/runbook.md`](../docs/runbook.md) 1절대로 지정한 뒤 다시 배포합니다.
+- 백테스트 마이그레이션(`e7b2c4d9f1a3`)은 새 테이블 3개와 `candles`의 유일 제약을 추가합니다. `candles`에 직접 넣은 중복 봉이
+  있을 때만 실패하며, 그때는 중복 행을 정리한 뒤 다시 배포합니다.
 - 실전(live) 모드로 바꾸기 전에는 [`docs/runbook.md`](../docs/runbook.md) 체크리스트를 확인합니다.
 
 ## 메모리 구성 (1GB)
@@ -111,7 +113,10 @@ $C down                                 # 정지 (-v는 DB와 비상 정지 상�
 | ingestor / strategy-runner | 160MB씩 | |
 | celery-worker | 256MB | 동시 실행 1개 |
 | celery-beat | 128MB | |
+| celery-backtest-worker | 256MB | 기본은 꺼짐. 동시 실행 1개 |
 
 - 상한의 합은 1GB보다 크지만 실제 사용량은 600MB 안팎입니다(개발 PC 측정 기준).
+- 백테스트를 쓰려면 `.env`에 `COMPOSE_PROFILES=backtest`를 넣고 `bash deploy/deploy.sh`를 다시 실행합니다. 켜기 전후로
+  `docker stats --no-stream`을 확인하세요. 꺼져 있으면 백테스트 요청은 5분 뒤 실패로 표시되고, 주문과 전략 감시에는 영향이 없습니다.
 - 순간적으로 넘치는 부분은 스왑 2GB가 받아 줍니다.
 - 한 서비스가 상한을 넘으면 그 컨테이너만 재시작됩니다.

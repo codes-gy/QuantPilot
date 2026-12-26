@@ -22,7 +22,7 @@ celery_app = Celery(
     "quantpilot",
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
-    include=["app.features.trading.tasks", "app.features.broker.kis.tasks"],
+    include=["app.features.trading.tasks", "app.features.broker.kis.tasks", "app.features.backtest.tasks"],
 )
 
 celery_app.conf.beat_schedule = {

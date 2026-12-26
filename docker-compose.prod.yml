@@ -134,6 +134,18 @@ services:
         limits:
           memory: 256m
 
+  # 백테스트 전용 워커. 1GB 서버의 메모리를 아끼려고 기본으로는 띄우지 않는다.
+  # 쓰려면 .env에 COMPOSE_PROFILES=backtest를 넣고 다시 배포한다 (deploy/README.md 메모리 구성 참고).
+  # 꺼져 있을 때 요청한 백테스트는 5분 뒤 "실행기가 응답하지 않아요" 실패로 표시된다.
+  celery-backtest-worker:
+    <<: *backend
+    profiles: ["backtest"]
+    command: celery -A app.celery_app worker -Q backtest --loglevel=info --concurrency=1
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
   celery-beat:
     <<: *backend
     command: celery -A app.celery_app beat --loglevel=info --schedule=/tmp/celerybeat-schedule

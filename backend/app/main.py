@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.features.account.router import router as account_router
+from app.features.backtest.router import router as backtest_router
 from app.features.market_data.router import router as market_data_router
 from app.features.notification.redis_channel import run_notification_relay
 from app.features.risk.router import router as risk_router
@@ -58,6 +59,7 @@ app.add_middleware(
 app.include_router(account_router, prefix="/api/v1")
 app.include_router(market_data_router, prefix="/api/v1")
 app.include_router(strategy_router, prefix="/api/v1")
+app.include_router(backtest_router, prefix="/api/v1")
 app.include_router(trading_router, prefix="/api/v1")
 app.include_router(positions_router, prefix="/api/v1")
 app.include_router(risk_router, prefix="/api/v1")
