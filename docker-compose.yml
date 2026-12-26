@@ -77,6 +77,15 @@ services:
       - ./backend:/app
     <<: *backend-env
 
+  # 백테스트 전용. 주문 워커와 큐를 나눠, 백테스트가 도는 동안에도 주문과 손절이 밀리지 않게 한다.
+  # 동시 실행은 1개로 둔다.
+  celery-backtest-worker:
+    build: ./backend
+    command: celery -A app.celery_app worker -Q backtest --loglevel=info --concurrency=1
+    volumes:
+      - ./backend:/app
+    <<: *backend-env
+
   # 토큰 갱신, 일일 정산/리컨실 등 정기 작업
   celery-beat:
     build: ./backend
