@@ -69,7 +69,7 @@ services:
       - ./backend:/app
     <<: *backend-env
 
-  # 주문 실행 등 부수효과가 있는 작업 (재시도/멱등성 필요)
+  # 주문 실행 등 부수효과가 있는 작업 (주문 task는 자동 재시도하지 않음)
   celery-worker:
     build: ./backend
     command: celery -A app.celery_app worker --loglevel=info --concurrency=4
@@ -86,7 +86,7 @@ services:
       - ./backend:/app
     <<: *backend-env
 
-  # 토큰 갱신, 일일 정산/리컨실 등 정기 작업
+  # 토큰 갱신, 체결 확인 등 정기 작업을 큐에 넣는다
   celery-beat:
     build: ./backend
     command: celery -A app.celery_app beat --loglevel=info

@@ -12,7 +12,12 @@ import httpx
 import jwt
 import pytest
 
-from app.core.exceptions import BrokerAPIError, RiskLimitExceededError, SymbolNotFoundError
+from app.core.exceptions import (
+    BrokerAPIError,
+    BrokerOrderStateUnknownError,
+    RiskLimitExceededError,
+    SymbolNotFoundError,
+)
 from app.features.broker.base import OrderRequest
 from app.features.broker.upbit.client import UPBIT_BASE_URL, UpbitBrokerAdapter, _fmt_number
 from app.features.broker.upbit.ws_client import UpbitMarketDataAdapter
@@ -271,3 +276,115 @@ async def test_quote_still_returns_price_when_name_lookup_fails():
     quote = await _adapter(handler).get_quote("KRW-ETH")
     assert quote.price == 3048000.0
     assert quote.name is None
+
+
+# --- 주문 전송 결과 분류 (ADR 0009, 0019) ---
+
+
+def _order_flow(post, lookup=None, ticker=None, calls=None):
+    """시장가 매수 한 건의 ticker, 주문 전송, identifier 조회 응답을 차례로 흉내 낸다. 예외를 주면 던진다."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if calls is not None:
+            calls.append(f"{request.method} {request.url.path}")
+        if request.url.path == "/v1/ticker":
+            outcome = ticker or httpx.Response(200, json=[{"trade_price": 100000}])
+        elif request.method == "POST":
+            outcome = post
+        else:
+            assert request.url.params["identifier"] == "cid-1"
+            outcome = lookup
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return _adapter(handler)
+
+
+async def _buy(adapter):
+    return await adapter.place_order(
+        OrderRequest(symbol="KRW-BTC", side="buy", order_type="market", quantity=0.1, client_order_id="cid-1")
+    )
+
+
+NOT_FOUND = httpx.Response(404, json={"error": {"name": "order_not_found"}})
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        httpx.Response(500, text="oops"),
+        httpx.Response(429, json={"error": {"name": "too_many_requests"}}),
+        httpx.Response(401, json={"error": {"name": "jwt_verification"}}),
+        httpx.Response(200, text="<html>"),
+        httpx.ReadTimeout("lookup timed out"),
+        httpx.ConnectError("lookup refused"),
+    ],
+)
+async def test_server_error_with_failed_lookup_is_unknown(lookup):
+    """수정 전: BrokerAPIError로 올라가 거절로 기록되고 같은 종목을 다시 살 수 있었다."""
+    with pytest.raises(BrokerOrderStateUnknownError):
+        await _buy(_order_flow(httpx.Response(500, text="oops"), lookup))
+
+
+@pytest.mark.parametrize("code", [500, 503])
+async def test_server_error_with_order_absent_is_a_definite_failure(code):
+    with pytest.raises(BrokerAPIError):
+        await _buy(_order_flow(httpx.Response(code, text="oops"), NOT_FOUND))
+
+
+async def test_server_error_with_order_present_returns_that_order():
+    result = await _buy(_order_flow(httpx.Response(500, text="oops"), httpx.Response(200, json=_order(uuid="u-9"))))
+    assert (result.broker_order_id, result.status) == ("u-9", "accepted")
+
+
+@pytest.mark.parametrize(
+    "post",
+    [
+        httpx.ReadTimeout("no response"),
+        httpx.RemoteProtocolError("disconnected"),
+        httpx.Response(502, text="bad gateway"),
+        httpx.Response(504, text="gateway timeout"),
+        httpx.Response(408, text="request timeout"),
+        httpx.Response(201, text="<html>"),
+        httpx.Response(201, json={"state": "wait"}),
+        httpx.Response(400, json={"error": {"name": "duplicate_identifier"}}),
+    ],
+)
+async def test_order_missing_right_after_an_unfinished_request_is_still_unknown(post):
+    """처리가 끝났다는 응답을 못 받았거나 응답끼리 모순이면, 지금 조회에 없다고 해서 접수되지 않았다고 볼 수 없다."""
+    with pytest.raises(BrokerOrderStateUnknownError):
+        await _buy(_order_flow(post, NOT_FOUND))
+
+
+async def test_order_found_after_read_timeout_is_used():
+    result = await _buy(_order_flow(httpx.ReadTimeout("no response"), httpx.Response(200, json=_order(uuid="u-7"))))
+    assert result.broker_order_id == "u-7"
+
+
+@pytest.mark.parametrize("post", [httpx.ConnectError("refused"), httpx.ConnectTimeout("t"), httpx.PoolTimeout("t")])
+async def test_connection_failure_means_not_sent(post):
+    calls: list[str] = []
+    with pytest.raises(BrokerAPIError):
+        await _buy(_order_flow(post, calls=calls))
+    assert "GET /v1/order" not in calls
+
+
+async def test_explicit_refusal_does_not_depend_on_lookup():
+    """잔고 부족처럼 Upbit이 거절 사유를 준 주문은 접수되지 않은 게 확실하다."""
+    post = httpx.Response(400, json={"error": {"name": "insufficient_funds_bid", "message": "잔고 부족"}})
+    with pytest.raises(BrokerAPIError, match="insufficient_funds_bid"):
+        await _buy(_order_flow(post, httpx.Response(500, text="oops")))
+
+
+@pytest.mark.parametrize(
+    "ticker",
+    [httpx.ReadTimeout("ticker timed out"), httpx.ConnectError("refused"), httpx.Response(200, json=[{}]),
+     httpx.Response(500, text="oops")],
+)
+async def test_price_lookup_failure_before_sending_is_not_unknown(ticker):
+    """수정 전: 현재가 조회가 시간 초과되면 보내지도 않은 주문이 unknown이 되어 종목이 막혔다."""
+    calls: list[str] = []
+    with pytest.raises(BrokerAPIError):
+        await _buy(_order_flow(httpx.Response(201, json=_order()), ticker=ticker, calls=calls))
+    assert calls == ["GET /v1/ticker"]

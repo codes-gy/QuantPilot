@@ -1,5 +1,5 @@
 """주문 실행 Celery task. 부수효과(실제 브로커 API 호출)가 있는 유일한 지점이므로
-재시도/멱등성 처리가 이 모듈에 집중된다.
+만료와 중복 전송 방지 처리가 이 모듈과 파사드에 모여 있다 (주문 task는 자동 재시도하지 않는다).
 
 흐름: strategy.runner가 신호 감지 -> delay() 호출 -> 워커가 OrderExecutionFacade에 위임
      (리스크 재확인 -> 주문 기록 -> BrokerAdapter.place_order -> 결과 반영, 전부 파사드 안에서 처리)
@@ -34,6 +34,12 @@ from app.features.trading.repository import (
 )
 
 logger = get_logger(__name__)
+
+# 큐에서 이 시간을 넘긴 주문은 Celery가 실행하지 않고 버린다. 신호가 났을 때의 시세로 정한 주문이라 늦게 나가면
+# 뜻이 달라진다. 버려진 주문은 주문 행을 만들지 않아 러너의 다음 신호를 막지 않는다.
+# 매도 쿨다운(submit_guard.SELL_COOLDOWN_SECONDS, 15초)보다 길어야 한다. 손절 매도가 만료돼도 러너가 쿨다운마다
+# 새로 내므로, 앞선 매도가 만료되기 전에 다음 매도가 큐에 들어와 워커가 풀렸을 때 유효한 매도가 남아 있다.
+_ORDER_EXPIRES_SECONDS = 30
 
 # 체결 확인 폴링 단일 실행 락. 한 번의 폴링이 beat 주기(10초)를 넘기면 다음 실행이 겹쳐 돌 수 있다
 # (워커 동시 실행 수 > 1). TTL은 워커가 락을 쥔 채 죽어도 영원히 막히지 않게 하는 상한이다.
@@ -96,7 +102,7 @@ async def _submit_order(
         return order.client_order_id
 
 
-@celery_app.task(bind=True)
+@celery_app.task(bind=True, expires=_ORDER_EXPIRES_SECONDS)
 def submit_order_task(
     self,
     *,

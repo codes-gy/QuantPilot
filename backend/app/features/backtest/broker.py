@@ -78,6 +78,9 @@ class InMemoryOrders(OrderRepository):
     async def open_buy_quantity(self, symbol: str) -> float:
         return 0.0
 
+    async def open_sell_quantity(self, symbol: str) -> float:
+        return 0.0
+
     async def record_fill_progress(
         self, order: Order, *, status: str, filled_quantity: float, avg_fill_price: float | None
     ) -> bool:
@@ -109,6 +112,9 @@ class InMemoryPositions(PositionRepository):
 
 
 class NoTransaction(TradingUnitOfWork):
+    async def lock_symbol(self, symbol: str) -> None:
+        return None
+
     async def commit(self) -> None:
         return None
 

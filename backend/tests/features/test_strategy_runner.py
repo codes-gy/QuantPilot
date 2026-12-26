@@ -10,7 +10,7 @@ from app.features.risk.guard import RiskGuard
 from app.features.strategy import runner
 from app.features.strategy.engine import MarketSnapshot
 from app.features.strategy.models import Strategy
-from app.features.strategy.submit_guard import BUY_COOLDOWN_SECONDS, SubmitGuard
+from app.features.strategy.submit_guard import BUY_COOLDOWN_SECONDS, SELL_COOLDOWN_SECONDS, SubmitGuard
 
 BUY_BELOW_100 = {"type": "price_threshold", "below": 100}
 SELL_ABOVE_200 = {"type": "price_threshold", "above": 200}
@@ -181,3 +181,19 @@ def test_runner_refuses_to_trade_a_symbol_watched_by_two_active_strategies():
     grouped = runner._strategies_by_symbol([a, b, c, crypto], runner.AssetClass.KR_STOCK)
 
     assert grouped == {"000660": c}
+
+
+async def test_stop_loss_is_submitted_again_when_the_queued_sell_never_ran(world, guard):
+    """큐에서 만료된 매도는 주문 행도 포지션 변화도 남기지 않는다. 가격이 여전히 손절선 아래면
+    매도 쿨다운이 지난 다음 틱에 새 키로 다시 나가야 한다."""
+    world.position = (3, 100)
+    await runner._evaluate_strategy(_strategy(), _tick(80), guard)
+    world.now += SELL_COOLDOWN_SECONDS - 1
+    await runner._evaluate_strategy(_strategy(), _tick(80), guard)
+    assert world.sides == ["sell"]
+
+    world.now += 1
+    await runner._evaluate_strategy(_strategy(), _tick(80), guard)
+    assert world.sides == ["sell", "sell"]
+    first, second = (o["client_order_id"] for o in world.task.submitted)
+    assert first != second

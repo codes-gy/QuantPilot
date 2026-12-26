@@ -96,6 +96,7 @@ def poll_task(monkeypatch, world, kill_switch):
     monkeypatch.setattr(tasks, "AsyncSessionLocal", fake_session)
     monkeypatch.setattr(tasks, "SqlAlchemyOrderRepository", lambda db, mode: orders)
     monkeypatch.setattr(tasks, "SqlAlchemyPositionRepository", lambda db, mode: positions)
+    monkeypatch.setattr(tasks, "SqlAlchemyTradingUnitOfWork", lambda db: InMemoryUnitOfWork())
     monkeypatch.setattr(tasks, "SqlAlchemyKillSwitchAuditLogRepository", lambda db: None)
     monkeypatch.setattr(tasks, "RedisKillSwitchRepository", lambda: kill_switch)
     monkeypatch.setattr(tasks, "RedisDailyPnlRepository", lambda mode: None)

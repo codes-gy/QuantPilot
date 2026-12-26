@@ -75,7 +75,8 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
             WHERE trading_mode='live' AND status IN ('pending','unknown') AND broker_order_id IS NULL;"
   ```
 - 정리 방법 (주문마다):
-  1. KIS HTS/MTS 주문체결 내역에서 그 시각·종목·수량의 주문이 있는지 확인합니다.
+  1. KIS HTS/MTS 주문체결 내역에서 그 시각·종목·수량의 주문이 있는지 확인합니다. 코인은 Upbit 앱의 거래내역에서 봅니다.
+     Upbit 주문번호(uuid)는 앱에 보이지 않으므로, 접수된 코인 주문은 체결 결과를 보고 아래 `unknown` 정리 방법으로 닫습니다.
   2. **접수되지 않았다면** 거부로 닫습니다.
      ```sql
      UPDATE orders SET status = 'rejected' WHERE client_order_id = '<id>';
@@ -93,6 +94,9 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
   ```
   KIS 주문 내역에서 체결 수량을 확인해, 체결이 없으면 `cancelled`로, 체결이 있으면 `filled_quantity`·`avg_fill_price`를 넣고
   `filled`/`cancelled`로 닫은 뒤 `positions`의 수량·평단을 같이 맞춥니다 (이 경로는 포지션을 자동으로 고치지 않습니다).
+- 워커 로그에 `broker reported cumulative fill ... below the recorded`와 함께 `unknown`이 된 주문은, 끝났다는 응답의 체결 수량이
+  이미 반영한 수량보다 적었던 주문입니다. 증권사 체결 내역이 `filled_quantity`와 같으면 상태만 닫고, 다르면 그 차이만큼
+  `positions`도 고칩니다. 그 종목은 정리할 때까지 손절을 포함해 새 주문이 나가지 않습니다.
 - 워커 컨테이너가 메모리 상한으로 재시작되면 주문 도중이던 건이 `pending`으로 남을 수 있습니다
   (`deploy/README.md` 메모리 구성 참고). 전환 후에도 위 쿼리를 주기적으로 확인합니다.
 - 즉시 체결 응답(paper 코인 등)을 받은 뒤 DB 기록이 실패하면 주문과 포지션 변경이 함께 롤백되고 주문은 `pending`(주문번호 없음)으로

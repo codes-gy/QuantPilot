@@ -29,6 +29,13 @@ class OrderRepository(ABC):
         ...
 
     @abstractmethod
+    async def open_sell_quantity(self, symbol: str) -> float:
+        """해당 종목의 최종 상태가 아닌 매도 주문 중 아직 체결되지 않은 수량 합계.
+        이미 팔기로 한 수량이라, 매도 한도는 보유 수량에서 이만큼을 뺀 값이다.
+        """
+        ...
+
+    @abstractmethod
     async def record_fill_progress(
         self, order: Order, *, status: str, filled_quantity: float, avg_fill_price: float | None
     ) -> bool:
@@ -78,6 +85,15 @@ class TradingUnitOfWork(ABC):
     체결 반영은 "주문 행 갱신 + 포지션 갱신"이 같이 커밋되거나 같이 사라져야 한다. 따로 커밋하면
     그 사이 프로세스가 죽었을 때 주문은 체결로 기록됐는데 포지션에는 빠진 상태가 남는다.
     """
+
+    @abstractmethod
+    async def lock_symbol(self, symbol: str) -> None:
+        """이 트랜잭션이 끝날 때까지(커밋이나 롤백) 같은 종목의 다른 작업을 기다리게 한다.
+
+        한도 확인과 주문 기록, 체결의 주문 행과 포지션 반영이 서로 끼어들지 않게 하는 잠금이다.
+        브로커 호출은 이 잠금 밖에서 한다.
+        """
+        ...
 
     @abstractmethod
     async def commit(self) -> None: ...

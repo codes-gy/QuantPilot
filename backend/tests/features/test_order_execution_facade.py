@@ -42,11 +42,17 @@ class InMemoryOrderRepository(OrderRepository):
         ]
 
     async def open_buy_quantity(self, symbol: str) -> float:
+        return self._open_quantity(symbol, "buy")
+
+    async def open_sell_quantity(self, symbol: str) -> float:
+        return self._open_quantity(symbol, "sell")
+
+    def _open_quantity(self, symbol: str, side: str) -> float:
         non_final = {OrderStatus.PENDING, OrderStatus.ACCEPTED, OrderStatus.PARTIALLY_FILLED, OrderStatus.UNKNOWN}
         return sum(
             order.quantity - (order.filled_quantity or 0.0)
             for order in self._orders_by_client_id.values()
-            if order.symbol == symbol and order.side == "buy" and OrderStatus(order.status) in non_final
+            if order.symbol == symbol and order.side == side and OrderStatus(order.status) in non_final
         )
 
     async def record_fill_progress(
@@ -86,6 +92,10 @@ class InMemoryUnitOfWork(TradingUnitOfWork):
     def __init__(self) -> None:
         self.commits = 0
         self.rollbacks = 0
+        self.locked: list[str] = []
+
+    async def lock_symbol(self, symbol: str) -> None:
+        self.locked.append(symbol)
 
     async def commit(self) -> None:
         self.commits += 1
@@ -826,3 +836,117 @@ async def test_order_events_are_logged_with_structured_fields(orders, positions,
     assert (events[0].client_order_id, events[0].symbol, events[0].status, events[0].trading_mode) == (
         "cid-log", "005930", "accepted", "paper"
     )
+
+
+# --- 누적 체결 수량이 줄어든 조회 결과 ---
+
+
+async def _order_partially_filled(orders, positions, kill_switch, polls, notifier=None):
+    """10주 매수 중 4주(@70,000)가 이미 반영된 주문과, 이어질 조회 결과를 내는 파사드."""
+    facade = OrderExecutionFacade(
+        uow=InMemoryUnitOfWork(), orders=orders, positions=positions, notifier=notifier,
+        risk_guard=RiskGuard(kill_switch=kill_switch),
+        broker=FakeBroker(
+            OrderResult(broker_order_id="b1", status="accepted"),
+            fill_status_results=[
+                OrderResult(broker_order_id="b1", status="partially_filled", filled_quantity=4, avg_fill_price=70_000),
+                *polls,
+            ],
+        ),
+    )
+    order = await facade.submit_order(
+        symbol="005930", side="buy", max_position_size=10, asset_class="kr_stock", quantity=10, client_order_id="cid-dec"
+    )
+    return facade, await facade.poll_and_apply_fill(order)
+
+
+async def test_decreased_fill_quantity_is_ignored_and_later_fill_is_counted_once(
+    orders, positions, kill_switch, caplog
+):
+    """4주 반영 뒤 0주로 조회됐다가 10주가 오면 6주만 더해야 한다 (수정 전: 4 + 10 = 14주)."""
+    facade, order = await _order_partially_filled(orders, positions, kill_switch, [
+        OrderResult(broker_order_id="b1", status="accepted", filled_quantity=0),
+        OrderResult(broker_order_id="b1", status="filled", filled_quantity=10, avg_fill_price=71_200),
+    ])
+
+    order = await facade.poll_and_apply_fill(order)
+    assert (order.status, order.filled_quantity, order.avg_fill_price) == ("partially_filled", 4, 70_000)
+    assert [r for r in caplog.records if r.levelname == "WARNING" and "cid-dec" in r.getMessage()]
+
+    order = await facade.poll_and_apply_fill(order)
+    assert (order.status, order.filled_quantity) == (OrderStatus.FILLED, 10)
+    position = await positions.get_by_symbol("005930")
+    assert position.quantity == 10
+    assert position.avg_entry_price == pytest.approx(71_200)
+
+
+@pytest.mark.parametrize("status", ["filled", "cancelled", "rejected", "unknown"])
+async def test_decreased_fill_with_final_status_is_left_for_a_human(
+    orders, positions, kill_switch, notifier, status
+):
+    """끝났다는 응답의 체결 수량이 이미 반영한 수량보다 적으면 어느 쪽이 맞는지 알 수 없다.
+    기존 수량과 단가를 지키고 unknown으로 남겨 사람이 확인하게 한다."""
+    facade, order = await _order_partially_filled(orders, positions, kill_switch, [
+        OrderResult(broker_order_id="b1", status=status, filled_quantity=0),
+    ], notifier)
+
+    order = await facade.poll_and_apply_fill(order)
+
+    assert (order.status, order.filled_quantity, order.avg_fill_price) == (OrderStatus.UNKNOWN, 4, 70_000)
+    assert (await positions.get_by_symbol("005930")).quantity == 4
+    assert notifier.events[-1][0] == "order_unknown"
+    assert await orders.list_pending() == []
+
+
+async def test_cancelled_with_the_same_fill_quantity_still_closes_normally(orders, positions, kill_switch):
+    facade, order = await _order_partially_filled(orders, positions, kill_switch, [
+        OrderResult(broker_order_id="b1", status="cancelled", filled_quantity=4, avg_fill_price=70_000),
+    ])
+    order = await facade.poll_and_apply_fill(order)
+    assert (order.status, order.filled_quantity) == (OrderStatus.CANCELLED, 4)
+    assert (await positions.get_by_symbol("005930")).quantity == 4
+
+
+# --- 매도 한도: 미체결 매도 차감 ---
+
+
+async def _facade_holding(orders, positions, kill_switch, quantity, broker):
+    await positions.upsert(
+        Position(trading_mode="paper", asset_class="kr_stock", symbol="005930", quantity=quantity, avg_entry_price=1)
+    )
+    return OrderExecutionFacade(
+        uow=InMemoryUnitOfWork(), orders=orders, positions=positions,
+        risk_guard=RiskGuard(kill_switch=kill_switch), broker=broker,
+    )
+
+
+async def test_sell_is_refused_when_open_sell_already_covers_the_holding(orders, positions, kill_switch):
+    broker = FakeBroker(OrderResult(broker_order_id="b1", status="accepted"))
+    facade = await _facade_holding(orders, positions, kill_switch, 10, broker)
+    await facade.submit_order(symbol="005930", side="sell", asset_class="kr_stock", quantity=10, client_order_id="s1")
+
+    with pytest.raises(RiskLimitExceededError):
+        await facade.submit_order(
+            symbol="005930", side="sell", asset_class="kr_stock", quantity=10, client_order_id="s2"
+        )
+    assert len(broker.calls) == 1
+
+
+async def test_sell_of_the_remaining_quantity_is_allowed(orders, positions, kill_switch):
+    """10주 보유, 미체결 매도 4주: 6주까지는 팔 수 있고 7주는 안 된다."""
+    broker = FakeBroker(OrderResult(broker_order_id="b1", status="accepted"))
+    facade = await _facade_holding(orders, positions, kill_switch, 10, broker)
+    await facade.submit_order(symbol="005930", side="sell", asset_class="kr_stock", quantity=4, client_order_id="s1")
+    with pytest.raises(RiskLimitExceededError):
+        await facade.submit_order(symbol="005930", side="sell", asset_class="kr_stock", quantity=7, client_order_id="s2")
+    await facade.submit_order(symbol="005930", side="sell", asset_class="kr_stock", quantity=6, client_order_id="s3")
+    assert [c.quantity for c in broker.calls] == [4, 6]
+
+
+async def test_rejected_sell_does_not_reduce_what_can_be_sold(orders, positions, kill_switch):
+    facade = await _facade_holding(orders, positions, kill_switch, 10, FakeBroker(BrokerAPIError("rt_cd=1")))
+    for cid in ("s1", "s2"):  # 두 번째도 한도가 아니라 브로커까지 가서 거부된다
+        with pytest.raises(BrokerAPIError):
+            await facade.submit_order(
+                symbol="005930", side="sell", asset_class="kr_stock", quantity=10, client_order_id=cid
+            )
