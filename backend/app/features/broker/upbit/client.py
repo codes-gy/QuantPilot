@@ -41,11 +41,11 @@ from app.features.broker.base import (
     OrderResult,
     Quote,
 )
+from app.features.broker.upbit.limits import MIN_ORDER_KRW
 
 logger = get_logger(__name__)
 
 UPBIT_BASE_URL = "https://api.upbit.com"
-MIN_ORDER_KRW = 5000  # Upbit 원화 마켓 최소 주문 금액
 
 
 def _fmt_number(value: float) -> str:

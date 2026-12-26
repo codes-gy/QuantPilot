@@ -21,7 +21,8 @@ from datetime import datetime
 from app.core.exceptions import BrokerAPIError, RiskLimitExceededError
 from app.core.logging import get_logger
 from app.features.broker.base import AssetClass, Balance, BrokerAdapter, OrderRequest, OrderResult, Quote
-from app.features.broker.upbit.client import MIN_ORDER_KRW, UpbitBrokerAdapter
+from app.features.broker.upbit.client import UpbitBrokerAdapter
+from app.features.broker.upbit.limits import MIN_ORDER_KRW
 from app.features.market_data.ports import PriceCachePort
 
 logger = get_logger(__name__)
