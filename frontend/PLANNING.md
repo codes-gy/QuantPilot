@@ -17,6 +17,7 @@
 | 로그인 | `account/presentation/login_screen.dart` | ✅ 폼 + `POST /auth/login`. `main.dart`가 `authStateProvider`로 로그인 화면/메인 탭을 전환 |
 | 대시보드 | `dashboard/presentation/dashboard_screen.dart` | ✅ 비상 정지 버튼·상태, 오늘 손익, 보유 포지션 |
 | 내 전략 | `strategy/presentation/strategy_list_screen.dart`, `strategy_form_screen.dart` | ✅ 목록, 켜기/끄기, 생성·수정·삭제 폼, 종목 검색·현재가 조회 |
+| 백테스트 | `backtest/presentation/backtest_screen.dart`, `backtest_result_screen.dart` | 전략 메뉴에서 열기, 기간과 수수료 설정, 진행 상황(2초마다 조회), 결과와 실패 이유, 지난 결과. 코인 전략만 |
 | 시세 | `market_watch/presentation/market_watch_screen.dart` | 🟡 가격 숫자 하나만 표시 (차트·관심종목 없음) |
 | 주문 내역 | `orders/presentation/orders_screen.dart` | ✅ 당겨서 새로고침, `unknown`은 '확인 필요'로 표시 |
 | 설정 | `settings/presentation/settings_screen.dart` | 🟡 로그아웃 버튼만 (거래 모드 표시는 자리표시자) |
