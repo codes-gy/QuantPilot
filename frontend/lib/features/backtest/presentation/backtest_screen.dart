@@ -91,7 +91,10 @@ class _BacktestScreenState extends ConsumerState<BacktestScreen> {
                   label: '투자금',
                   suffix: '원',
                   helper: '이 금액보다 비싼 매수는 거부된 주문으로 세요.',
-                  validator: (v) => v == null || v <= 0 ? '0보다 큰 금액을 입력하세요.' : null,
+                  validator: (v) {
+                    if (v == null || v <= 0) return '0보다 큰 금액을 입력하세요.';
+                    return v > 1e12 ? '1조 원 이하로 입력하세요.' : null; // 서버 상한과 같은 값
+                  },
                 ),
                 const SizedBox(height: 16),
                 _numberField(

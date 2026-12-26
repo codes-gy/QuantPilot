@@ -229,6 +229,15 @@ void main() {
     expect(find.text('0에서 5 사이로 입력하세요.'), findsOneWidget);
   });
 
+  testWidgets('cash above the server limit is explained on the form', (tester) async {
+    final repo = _FakeRepository([]);
+    await _pump(tester, repo, const BacktestScreen(strategy: _coin));
+    await tester.enterText(find.byKey(const ValueKey('field-initial-cash')), '1,000,000,000,001');
+    await _tapRun(tester);
+    expect(repo.requests, isEmpty);
+    expect(find.text('1조 원 이하로 입력하세요.'), findsOneWidget);
+  });
+
   test('default period never exceeds the limit of the interval', () {
     final today = DateTime.utc(2026, 3, 10);
     for (final interval in BacktestInterval.values) {
