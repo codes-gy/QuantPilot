@@ -32,6 +32,7 @@ logger = get_logger(__name__)
 _ORDER_DVSN_LIMIT = "00"  # 지정가
 _ORDER_DVSN_MARKET = "01"  # 시장가
 _KST = ZoneInfo("Asia/Seoul")
+_MAX_BALANCE_PAGES = 20
 
 
 def _kst_today() -> date:
@@ -284,6 +285,12 @@ class KISBrokerAdapter(BrokerAdapter):
         )
 
     async def get_balance(self) -> Balance:
+        """주식잔고조회(inquire-balance)를 끝 쪽까지 읽는다. 한 쪽에는 일부 종목만 온다 (실전 50건, 모의 20건).
+
+        호출부는 결과에 없는 종목을 보유하지 않은 것으로 읽는다. 그래서 다 읽지 못했거나 모르는 응답이면
+        빈 잔고 대신 BrokerAPIError를 올린다. 연속 조회 규칙(응답 헤더 tr_cont, 본문 ctx_area_*)은 KIS 공식 문서
+        기준이며 실제 계좌로 확인하지 못했다.
+        """
         cano, prdt_cd = self._account_parts()
         tr_id = "TTTC8434R" if self._live else "VTTC8434R"
         params = {
@@ -300,23 +307,38 @@ class KISBrokerAdapter(BrokerAdapter):
             "CTX_AREA_NK100": "",
         }
 
-        response = await self._http.get(
-            "/uapi/domestic-stock/v1/trading/inquire-balance",
-            headers=await self._headers(tr_id),
-            params=params,
-        )
-        data = response.json()
+        headers = await self._headers(tr_id)
+        positions: dict[str, float] = {}
+        for _ in range(_MAX_BALANCE_PAGES):
+            response = await self._http.get(
+                "/uapi/domestic-stock/v1/trading/inquire-balance", headers=headers, params=params
+            )
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise BrokerAPIError(
+                    f"KIS inquire-balance failed: unparseable response (HTTP {response.status_code})"
+                ) from exc
+            if response.status_code != 200 or data.get("rt_cd") != "0":
+                raise BrokerAPIError(f"KIS inquire-balance failed: {data.get('msg1', response.text)}")
+            if not isinstance(data.get("output1"), list):
+                raise BrokerAPIError("KIS inquire-balance failed: no output1 in response")
 
-        if response.status_code != 200 or data.get("rt_cd") != "0":
-            raise BrokerAPIError(f"KIS inquire-balance failed: {data.get('msg1', response.text)}")
+            for holding in data["output1"]:
+                quantity = float(holding["hldg_qty"])
+                if quantity > 0:
+                    positions[holding["pdno"]] = quantity
 
-        positions = {
-            holding["pdno"]: float(holding["hldg_qty"])
-            for holding in data.get("output1", [])
-            if float(holding.get("hldg_qty", 0)) > 0
-        }
-        cash = float(data["output2"][0]["dnca_tot_amt"]) if data.get("output2") else 0.0
-        return Balance(cash=cash, positions=positions)
+            if response.headers.get("tr_cont") not in ("F", "M"):  # F, M: 다음 쪽 있음
+                cash = float(data["output2"][0]["dnca_tot_amt"]) if data.get("output2") else 0.0
+                return Balance(cash=cash, positions=positions)
+            headers = {**headers, "tr_cont": "N"}
+            params = {
+                **params,
+                "CTX_AREA_FK100": data.get("ctx_area_fk100", ""),
+                "CTX_AREA_NK100": data.get("ctx_area_nk100", ""),
+            }
+        raise BrokerAPIError(f"KIS inquire-balance failed: more than {_MAX_BALANCE_PAGES} pages")
 
     async def get_quote(self, symbol: str) -> Quote:
         """주식현재가 시세(FHKST01010100) + 종목명(상품기본조회 CTPF1002R).

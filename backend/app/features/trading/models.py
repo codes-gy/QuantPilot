@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import UniqueConstraint
+from sqlalchemy import Index, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -56,3 +56,29 @@ class Position(Base):
     quantity: Mapped[float]
     avg_entry_price: Mapped[float]
     updated_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class PositionMismatch(Base):
+    """증권사 잔고와 앱 포지션의 수량 차이 (reconciliation.py).
+
+    confirmed_at이 비어 있으면 한 번 본 후보, 채워져 있으면 확정된 차이다. 확정되고 resolved_at이 빈 동안
+    그 종목의 신규 매수를 막는다. 풀린 행은 기록으로 남긴다.
+    """
+
+    __tablename__ = "position_mismatches"
+    __table_args__ = (
+        Index(
+            "uq_position_mismatches_open", "trading_mode", "symbol", unique=True,
+            postgresql_where=text("resolved_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    trading_mode: Mapped[str]
+    asset_class: Mapped[str]
+    symbol: Mapped[str]
+    app_quantity: Mapped[float]  # 마지막으로 비교한 값
+    broker_quantity: Mapped[float]
+    first_seen_at: Mapped[datetime]
+    confirmed_at: Mapped[datetime | None]
+    resolved_at: Mapped[datetime | None]

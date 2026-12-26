@@ -9,6 +9,7 @@ run_async(asyncio.run + 루프별 연결 정리)로 파사드(비동기)를 호�
 """
 
 import uuid
+from datetime import UTC, datetime
 
 from app.celery_app import celery_app
 from app.core.async_runner import run_async
@@ -27,8 +28,10 @@ from app.features.risk.repository import SqlAlchemyKillSwitchAuditLogRepository
 from app.features.strategy.models import StrategyStatus
 from app.features.strategy.repository import SqlAlchemyStrategyRepository
 from app.features.trading.facade import OrderExecutionFacade
+from app.features.trading.reconciliation import BalanceReconciler, in_reconcile_hours
 from app.features.trading.repository import (
     SqlAlchemyOrderRepository,
+    SqlAlchemyPositionMismatchRepository,
     SqlAlchemyPositionRepository,
     SqlAlchemyTradingUnitOfWork,
 )
@@ -223,3 +226,33 @@ def poll_pending_order_fills() -> int:
     ARCHITECTURE.md 참고).
     """
     return run_async(_poll_pending_order_fills_single_flight())
+
+
+async def _reconcile_balances(now: datetime) -> None:
+    mode = get_settings().trading_mode.value
+    for asset_class in AssetClass:
+        if not in_reconcile_hours(asset_class, now):
+            continue
+        async with AsyncSessionLocal() as db:
+            reconciler = BalanceReconciler(
+                SqlAlchemyPositionMismatchRepository(db, mode),
+                SqlAlchemyTradingUnitOfWork(db),
+                get_notification_service(),
+                mode,
+            )
+            try:
+                await reconciler.reconcile(
+                    get_broker_adapter(asset_class), asset_class, now.astimezone(UTC).replace(tzinfo=None)
+                )
+            except NotImplementedError:
+                # paper 코인은 시뮬레이션 체결이라 비교할 거래소 잔고가 없다. positions가 기준이다.
+                logger.debug("no broker balance to compare for %s in %s mode", asset_class, mode)
+            except Exception:
+                # 조회 실패는 차이로 보지 않는다. 이미 막은 종목은 그대로 두고 다음 주기에 다시 확인한다.
+                logger.warning("balance reconciliation failed for %s; will retry next cycle", asset_class, exc_info=True)
+
+
+@celery_app.task
+def reconcile_balances() -> None:
+    """celery-beat 주기 작업. 증권사 잔고와 positions를 비교한다 (docs/adr/0020)."""
+    run_async(_reconcile_balances(datetime.now(UTC)))

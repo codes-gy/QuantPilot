@@ -37,5 +37,12 @@ celery_app.conf.beat_schedule = {
         "task": "app.features.trading.tasks.poll_pending_order_fills",
         "schedule": 10.0,  # 초 단위
     },
+    # 증권사 잔고와 앱 포지션 비교. 같은 차이가 두 번 이어지면 그 종목의 신규 매수를 막는다 (docs/adr/0020).
+    # 워커가 밀려 다음 주기까지 못 돈 대조는 버린다.
+    "reconcile-balances": {
+        "task": "app.features.trading.tasks.reconcile_balances",
+        "schedule": 300.0,
+        "options": {"expires": 240},
+    },
 }
 celery_app.conf.timezone = "Asia/Seoul"

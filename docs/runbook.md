@@ -13,7 +13,7 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
 
 - [ ] 서버 이미지가 포지션 모드 분리(Alembic `c3f1a9d2e7b4`) 이후 버전인가요?
   ```bash
-  $C run --rm migrate alembic current     # e7b2c4d9f1a3 (head) 가 나와야 함
+  $C run --rm migrate alembic current     # a4d8f0b6c2e5 (head) 가 나와야 함
   ```
 - [ ] 마이그레이션이 아래 메시지로 실패했다면, 기존 포지션이 모의/실전 중 어느 쪽인지 사람이 정해야 합니다.
   ```
@@ -40,6 +40,9 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
   하나씩 만들어, 각각 `rejected`/`cancelled`로 닫히는지 확인했나요? 체결 조회의 거부·취소 필드(`rjct_qty`, `cncl_yn`,
   `cncl_cfrm_qty`)도 공식 문서 기준으로만 작성됐습니다 ([ADR 0013](./adr/0013-close-kis-orders-by-order-date.md)).
   지난 거래일 주문은 다음 거래일 첫 폴링(10초 주기)에 닫힙니다.
+- [ ] 모의투자에서 **잔고 대조**가 도는지 확인했나요? 체결이 끝난 뒤 평일 08시부터 18시 사이에 10분 넘게 두고,
+  워커 로그에 `balance reconciliation failed`나 `balance_mismatch`가 없어야 합니다. 잔고 응답 필드와 여러 쪽 조회도 공식 문서
+  기준으로만 작성됐습니다 ([ADR 0020](./adr/0020-block-buys-when-broker-balance-differs.md)).
 - [ ] paper 모드 로그에 `outcome UNKNOWN at broker` 오류가 있었다면 원인을 먼저 확인했나요?
   ```bash
   $C logs --since 24h celery-worker | grep -i "unknown"
@@ -104,6 +107,28 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
   `but recording it failed`(앞에 `was filled at broker (조직번호:주문번호)`)에 브로커 주문번호가 있으니, 위 3번처럼 정리하되 이미 체결된 주문이므로
   `filled_quantity`·`avg_fill_price`를 넣고 `positions`도 함께 맞춥니다.
 
+## 4-1. 증권사 잔고와 수량이 다르다는 알림이 왔을 때
+
+5분마다 하는 대조에서 같은 차이가 두 번 이어지면 그 종목의 신규 매수를 멈춥니다. 매도와 손절은 계속 나갑니다.
+
+1. 막힌 종목과 수량을 봅니다.
+   ```bash
+   $PSQL -c "SELECT trading_mode, symbol, app_quantity, broker_quantity, confirmed_at FROM position_mismatches
+             WHERE confirmed_at IS NOT NULL AND resolved_at IS NULL;"
+   ```
+2. 그 종목의 앱 주문(`orders`)과 증권사 체결 내역을 비교해 원인을 찾습니다. 빠지거나 두 번 반영된 체결, 증권사 앱에서 직접 한 매매가
+   흔한 경우입니다.
+3. 앱 기록이 틀렸다면 그 종목의 미체결 주문이 없는 때에 `positions`의 `quantity`와 `avg_entry_price`를 함께 고칩니다.
+   ```sql
+   UPDATE positions SET quantity = <수량>, avg_entry_price = <평단가> WHERE trading_mode = '<모드>' AND symbol = '<종목>';
+   ```
+   포지션 행이 없으면(첫 매수의 체결이 빠진 경우) 새로 넣습니다. 직접 산 수량을 여기에 더하면 앱이 그 수량까지 손절로 팝니다.
+4. 다음 대조에서 수량이 맞으면 저절로 풀리고 알림이 옵니다. `position_mismatches`를 손으로 고치지 않습니다. 차이가 남아 있으면 다시 막힙니다.
+
+- 같은 계좌에서 그 종목을 직접도 들고 있다면 수량이 계속 달라 앱은 그 종목을 더 사지 않습니다.
+- 워커 로그의 `balance reconciliation failed`는 조회 실패입니다. 막거나 풀지 않고 다음 주기에 다시 확인합니다. 계속 나오면 대조가
+  멈춘 상태이니 앱 키와 증권사 점검 시간을 확인합니다.
+
 ## 5. 전략과 포지션
 
 - [ ] 전환 전에 모든 전략을 일시정지했나요? 전환 후 하나씩 켭니다.
@@ -114,7 +139,7 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
   - 러너는 진입 시 `max_position_size` 전량을 한 번에 시장가로 매수합니다.
   - 주문 직전 워커가 `보유 수량 + 미체결 매수 + 이번 수량 <= max_position_size`를 다시 확인하고,
     전략이 없거나 활성 상태가 아니면 매수를 거부합니다.
-- [ ] 실전 계좌에 이미 들고 있는 종목이 있나요? 앱은 증권사 잔고를 `positions`에 가져오지 않습니다.
+- [ ] 실전 계좌에 이미 들고 있는 종목이 있나요? 앱은 증권사 잔고를 `positions`에 가져오지 않습니다 (수량 비교만 합니다).
   live 모드의 `positions`는 비어서 시작하므로, 이미 보유한 종목은 앱이 손절하지 않고 매도도 거부합니다
   (보유 수량보다 많은 매도 거부). 감시 종목과 겹치지 않게 하거나, 그 종목은 앱 밖에서 관리합니다.
 - [ ] 모의 포지션은 live로 바꿔도 그대로 paper로 남고 live 판단에 쓰이지 않습니다. 따로 지울 필요는 없습니다.
@@ -167,7 +192,7 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
   $PSQL -c "SELECT status, count(*) FROM orders WHERE trading_mode='paper' AND created_at::date = current_date GROUP BY status;"
   ```
   `pending`/`unknown`이 있으면 4절 방법으로 원인을 적고 정리합니다. `accepted`는 다음 거래일 첫 폴링에 닫혀야 합니다(전날 것 확인).
-- [ ] 앱 포지션과 KIS 모의투자 계좌 잔고(HTS/MTS)의 종목·수량이 같은가요? 다르면 날짜·종목·차이를 기록합니다.
+- [ ] 앱 포지션과 KIS 모의투자 계좌 잔고(HTS/MTS)의 종목, 수량이 같은가요? 자동 대조(4-1절)의 결과도 함께 봅니다. 다르면 날짜, 종목, 차이를 기록합니다.
 - [ ] 로그에 아래가 있었나요? 있으면 건수와 시각을 기록합니다.
   ```bash
   $C logs --since 24h celery-worker celery-beat strategy-runner | grep -E "UNKNOWN|unexpected error while polling|not found in .* inquiry|active strategies|previous fill poll still running"

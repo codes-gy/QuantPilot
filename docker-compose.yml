@@ -86,7 +86,7 @@ services:
       - ./backend:/app
     <<: *backend-env
 
-  # 토큰 갱신, 체결 확인 등 정기 작업을 큐에 넣는다
+  # 토큰 갱신, 체결 확인, 잔고 대조 등 정기 작업을 큐에 넣는다
   celery-beat:
     build: ./backend
     command: celery -A app.celery_app beat --loglevel=info

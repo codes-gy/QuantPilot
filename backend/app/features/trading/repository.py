@@ -8,8 +8,14 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import TradingMode
-from app.features.trading.models import Order, OrderStatus, Position
-from app.features.trading.ports import OrderRepository, PositionRepository, TradingUnitOfWork
+from app.features.trading.models import Order, OrderStatus, Position, PositionMismatch
+from app.features.trading.ports import (
+    HoldingsSnapshot,
+    OrderRepository,
+    PositionMismatchRepository,
+    PositionRepository,
+    TradingUnitOfWork,
+)
 
 _NON_FINAL_STATUSES = (
     OrderStatus.PENDING,
@@ -173,6 +179,58 @@ class SqlAlchemyPositionRepository(PositionRepository):
             .order_by(Position.symbol.asc())
         )
         return list(result.scalars().all())
+
+
+    async def has_confirmed_mismatch(self, symbol: str) -> bool:
+        result = await self._db.execute(
+            select(PositionMismatch.id)
+            .where(PositionMismatch.trading_mode == self._mode)
+            .where(PositionMismatch.symbol == symbol)
+            .where(PositionMismatch.confirmed_at.is_not(None))
+            .where(PositionMismatch.resolved_at.is_(None))
+        )
+        return result.first() is not None
+
+
+class SqlAlchemyPositionMismatchRepository(PositionMismatchRepository):
+    def __init__(self, db: AsyncSession, trading_mode: str) -> None:
+        self._db = db
+        self._mode = _checked_mode(trading_mode)
+
+    async def snapshot(self, asset_class: str) -> HoldingsSnapshot:
+        positions = await self._db.execute(
+            select(Position.symbol, Position.quantity)
+            .where(Position.trading_mode == self._mode)
+            .where(Position.asset_class == asset_class)
+        )
+        quantities = {symbol: quantity for symbol, quantity in positions}
+        orders = await self._db.execute(
+            select(Order.symbol, func.bool_or(Order.status.in_([s.value for s in _NON_FINAL_STATUSES])))
+            .where(Order.trading_mode == self._mode)
+            .where(Order.asset_class == asset_class)
+            .group_by(Order.symbol)
+        )
+        has_open = {symbol: is_open for symbol, is_open in orders}
+        return HoldingsSnapshot(
+            quantities=quantities,
+            open_order_symbols={symbol for symbol, is_open in has_open.items() if is_open},
+            known_symbols=quantities.keys() | has_open.keys(),
+        )
+
+    async def get_open(self, symbol: str) -> PositionMismatch | None:
+        result = await self._db.execute(
+            select(PositionMismatch)
+            .where(PositionMismatch.trading_mode == self._mode)
+            .where(PositionMismatch.symbol == symbol)
+            .where(PositionMismatch.resolved_at.is_(None))
+        )
+        return result.scalar_one_or_none()
+
+    async def add(self, mismatch: PositionMismatch) -> None:
+        self._db.add(mismatch)
+
+    async def discard(self, mismatch: PositionMismatch) -> None:
+        await self._db.delete(mismatch)
 
 
 class SqlAlchemyTradingUnitOfWork(TradingUnitOfWork):

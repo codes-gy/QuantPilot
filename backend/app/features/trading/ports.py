@@ -1,8 +1,9 @@
 """trading 서비스/task가 의존하는 포트."""
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
-from app.features.trading.models import Order, Position
+from app.features.trading.models import Order, Position, PositionMismatch
 
 
 class OrderRepository(ABC):
@@ -76,6 +77,38 @@ class PositionRepository(ABC):
     @abstractmethod
     async def list_all(self) -> list[Position]:
         """대시보드의 보유 포지션 요약(GET /positions)이 사용한다."""
+        ...
+
+    @abstractmethod
+    async def has_confirmed_mismatch(self, symbol: str) -> bool:
+        """증권사 잔고와의 차이가 확정되어 신규 매수를 막아야 하는 종목인지 (reconciliation.py가 기록)."""
+        ...
+
+
+@dataclass(frozen=True)
+class HoldingsSnapshot:
+    """한 자산군에 대해 앱이 아는 보유 상태."""
+
+    quantities: dict[str, float]  # positions에 행이 있는 종목 (0주 포함)
+    open_order_symbols: set[str]  # 최종 상태가 아닌 주문(unknown 포함)이 있는 종목
+    known_symbols: set[str]  # 앱이 보유했거나 주문한 적 있는 종목
+
+
+class PositionMismatchRepository(ABC):
+    @abstractmethod
+    async def snapshot(self, asset_class: str) -> HoldingsSnapshot: ...
+
+    @abstractmethod
+    async def get_open(self, symbol: str) -> PositionMismatch | None:
+        """아직 풀리지 않은 차이(후보 또는 확정). 돌려준 객체를 고치면 TradingUnitOfWork.commit()이 저장한다."""
+        ...
+
+    @abstractmethod
+    async def add(self, mismatch: PositionMismatch) -> None: ...
+
+    @abstractmethod
+    async def discard(self, mismatch: PositionMismatch) -> None:
+        """확정되기 전에 사라진 후보를 지운다."""
         ...
 
 
