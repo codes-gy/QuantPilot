@@ -2,7 +2,7 @@
 
 > 실시간 시세로 전략을 평가해 KIS(국내 주식)·Upbit(코인) 주문까지 자동으로 내는 1인용 자동매매 백엔드 + Flutter 앱.
 > 주문 직전 리스크 재확인, 모의/실전 데이터 분리, 결과 불명 주문 재전송 금지, 체결 중복 반영 방지, 체결 반영 원자성을
-> 백엔드 테스트 329개(Postgres·Redis 포함)와 장애 시나리오 테스트로 확인합니다.
+> 백엔드 테스트 369개(Postgres·Redis 포함)와 장애 시나리오 테스트로 확인합니다.
 
 <!-- TODO: 시연 GIF/스크린샷 경로가 생기면 여기에 추가 (현재 저장소에 없음) -->
 
@@ -57,6 +57,8 @@
   워커가 종목 단위 잠금 안에서 DB 기준으로 다시 확인하고, 한도를 모르면 매수를 거부합니다. 손절은 전략 러너가 매 틱 평가해 매도 신호를 냅니다
 - **결과 불명 주문 보호**: 브로커 응답을 못 받은 주문은 다시 보내지 않고 `unknown`으로 남겨, 사람이
   확인할 때까지 같은 종목 신규 주문을 막습니다
+- **증권사 잔고 대조**: 5분마다 증권사 잔고와 포지션 수량을 비교해, 같은 차이가 두 번 이어지면 알리고 그 종목의 신규 매수만
+  막습니다. 매도와 손절은 막지 않고 수량이 다시 맞으면 풀립니다 ([ADR 0020](./docs/adr/0020-block-buys-when-broker-balance-differs.md))
 - **체결 중복 반영 방지**: 체결 확인 폴링은 Redis 락으로 한 번에 하나만 돌고, 겹치더라도 주문 행을 먼저 갱신한 쪽만
   포지션·손익에 반영합니다
 - **paper 코인 시뮬레이션**: Upbit에는 모의투자 서버가 없어 paper 모드 코인 주문은 시세 캐시 최신가로 체결을 흉내 냅니다
@@ -127,7 +129,7 @@ pytest -v
 
 DB/Redis 없이도 통과합니다 (RiskGuard/OrderExecutionFacade는 포트 인터페이스에만 의존하도록
 설계되어 있어, 테스트에서는 인메모리 fake로 대체합니다). 이 경우 Postgres가 필요한 `tests/db`와 실제 Redis가
-필요한 테스트는 건너뜁니다 (277 passed, 52 skipped). 장애 시나리오만 돌리려면 `pytest tests/scenarios -v`.
+필요한 테스트는 건너뜁니다 (304 passed, 65 skipped). 장애 시나리오만 돌리려면 `pytest tests/scenarios -v`.
 
 마이그레이션, 저장소의 모드 필터, 동시 폴링, Redis 락·알림 릴레이까지 확인하려면 **비어 있는 테스트 전용**
 Postgres와 Redis를 지정합니다 (DB 테스트가 스키마를 지웠다 다시 만듭니다):
@@ -137,7 +139,7 @@ docker run -d --rm --name qp-test-pg -e POSTGRES_USER=qp -e POSTGRES_PASSWORD=qp
   -e POSTGRES_DB=qp -p 127.0.0.1:55433:5432 postgres:16-alpine
 docker run -d --rm --name qp-test-redis -p 127.0.0.1:56379:6379 redis:7-alpine
 QUANTPILOT_TEST_DATABASE_URL=postgresql+asyncpg://qp:qp@127.0.0.1:55433/qp \
-QUANTPILOT_TEST_REDIS_URL=redis://127.0.0.1:56379/0 pytest -v   # 329 passed
+QUANTPILOT_TEST_REDIS_URL=redis://127.0.0.1:56379/0 pytest -v   # 369 passed
 ```
 
 Flutter 앱: `cd frontend && flutter analyze && flutter test` (40개, Flutter 3.44.0 / Dart 3.12 이상).
@@ -156,7 +158,7 @@ Flutter 앱: `cd frontend && flutter analyze && flutter test` (40개, Flutter 3.
 | 실시간 알림·시세 | 주문 체결/거부/확인 필요 → 앱 알림줄, 시세 틱 → 실시간 시세 화면 (Redis Pub/Sub → API → `/ws/live`) | ✅ |
 | 일일 손실 한도 | 전체 계좌 단위 서킷브레이커 (매도 체결마다 실현손익 누적, 한도 초과 시 kill switch 자동 발동) | ✅ |
 | Kill switch 감사 로그 | 발동 사유를 Postgres에 영구 기록 (`GET /api/v1/risk/kill-switch/history`) | ✅ |
-| 테스트 | 백엔드 329개 (DB·Redis 없이 277개 + Postgres·Redis 필요 52개), 장애 시나리오 7개 포함 / Flutter 40개 | ✅ |
+| 테스트 | 백엔드 369개 (DB·Redis 없이 304개 + Postgres·Redis 필요 65개), 장애 시나리오 7개 포함 / Flutter 40개 | ✅ |
 | 백테스트 | `POST /api/v1/backtests`로 요청, `GET /api/v1/backtests`와 `/backtests/{id}`로 조회. 수익률, 최대 낙폭, 승률, 거래 목록, 단순 보유 비교. 앱은 전략 메뉴의 백테스트에서 실행하고 결과를 본다 | 완료 (코인만, 국내 주식은 과거 시세 미지원) |
 | 관측성 | JSON 구조화 로그, 주문 지표(`/api/v1/metrics`) | ✅ |
 | CI | GitHub Actions — 백엔드: ruff + import 스모크 + pytest (Postgres·Redis 서비스 포함), 프론트엔드: Flutter 3.44.0 고정 `analyze` + `test`, CodeQL(Python), Dependabot | ✅ |
@@ -177,7 +179,9 @@ Flutter 앱: `cd frontend && flutter analyze && flutter test` (40개, Flutter 3.
   일일 합계에서 빠집니다 (일일 손실 한도가 늦게 걸릴 수 있음, ADR 0015).
 - 알림·시세 틱은 Redis Pub/Sub이라 API가 재시작 중일 때 생긴 것은 유실됩니다 (주문 기록은 DB에 남음). 시세는 켜진 전략의 종목만 들어옵니다.
 - 주문 지표는 Redis 해시라 Redis 데이터가 지워지면 0부터 다시 쌓이고, 지연은 평균(sum/count)만 있습니다.
-- 앱은 증권사 잔고를 `positions`에 동기화하지 않습니다. 실전 계좌에 이미 있던 보유 종목은 앱이 모릅니다.
+- 앱은 증권사 잔고와 수량을 비교하지만 `positions`를 고치지는 않습니다. 앱이 주문한 적 없는 보유 종목은 비교하지 않습니다.
+  앱이 거래하는 종목을 같은 계좌에서 직접도 사면 수량이 계속 달라 앱의 신규 매수가 멈춥니다.
+- 잔고 조회의 응답 필드와 여러 쪽 조회는 공식 문서 기준이며 실제 계좌로 확인하지 못했습니다.
 - 백테스트는 코인 전략만 됩니다. KIS 기간별 시세는 실계좌 앱키가 있어야 확인할 수 있어 구현하지 않았습니다.
 - 백테스트는 봉 종가로 한 번씩 판단하고 러너는 틱마다 판단합니다. 봉 중간에 닿은 손절가는 놓치고, 이동평균도 틱이 아니라 봉으로
   계산하며, 슬리피지와 일일 손실 한도는 반영하지 않습니다. 결과가 실거래 성과를 뜻하지 않습니다.

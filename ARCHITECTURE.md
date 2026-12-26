@@ -42,7 +42,7 @@ flowchart LR
     CW -- place_order --> KIS
     CW -- place_order --> UPBIT
     CW -- 상태 기록 --> PG
-    CB -- 토큰 갱신, 체결 확인 task --> CW
+    CB -- 토큰 갱신, 체결 확인, 잔고 대조 task --> CW
     API -- 조회/CRUD --> PG
     API -- 최신 시세 조회 --> REDIS
     API -- 실시간 릴레이 --> APP
@@ -56,9 +56,9 @@ flowchart LR
 |---|---|---|
 | `ingestor` | 장시간 유지되는 WebSocket 연결 | Celery task는 짧은 실행 단위에 최적화, 상시 연결에는 부적합 |
 | `strategy-runner` | Redis pub/sub을 구독하는 반응형 루프 | 동일하게 상시 실행이 필요, 폴링 대신 이벤트 기반으로 지연 최소화 |
-| `celery-worker` | 주문 제출, 체결 확인, 토큰 갱신. 브로커 응답을 기다리는 짧은 작업 | Celery를 쓴다. 러너가 브로커 응답을 기다리지 않게 큐로 나눈다. 주문 task는 자동 재시도하지 않고 30초가 지나면 버린다. 앱이 주문을 취소하는 기능은 아직 없다 (어댑터의 `cancel_order`는 부르는 곳이 없음) |
+| `celery-worker` | 주문 제출, 체결 확인, 잔고 대조, 토큰 갱신. 브로커 응답을 기다리는 짧은 작업 | Celery를 쓴다. 러너가 브로커 응답을 기다리지 않게 큐로 나눈다. 주문 task는 자동 재시도하지 않고 30초가 지나면 버린다. 앱이 주문을 취소하는 기능은 아직 없다 (어댑터의 `cancel_order`는 부르는 곳이 없음) |
 | `celery-backtest-worker` | 백테스트 실행 (`backtest` 큐, 동시 실행 1개) | Celery를 쓰되 `celery-worker`와 큐를 나눈다. 같은 워커에서 돌면 백테스트가 끝날 때까지 주문과 체결 확인이 밀린다 |
-| `celery-beat` | 정기 작업을 큐에 넣는 스케줄러. KIS 토큰 갱신(6시간), 체결 확인(10초) | Celery를 쓴다. 실제 작업은 `celery-worker`가 한다 |
+| `celery-beat` | 정기 작업을 큐에 넣는 스케줄러. KIS 토큰 갱신(6시간), 체결 확인(10초), 증권사 잔고 대조(5분) | Celery를 쓴다. 실제 작업은 `celery-worker`가 한다 |
 
 `docker-compose.yml`에 여섯 개 서비스(api, ingestor, strategy-runner, celery-worker, celery-backtest-worker, celery-beat) + postgres + redis로 정의되어 있다.
 
@@ -85,6 +85,7 @@ flowchart LR
 - **KIS 주문 종료 처리**: 체결 조회는 주문 기록 날짜(KST)로 하고, 거부(`rjct_qty`)는 `rejected`, 취소 확인과 지난 거래일의 미체결 잔량은 `cancelled`로 닫아 종목 차단을 푼다. 지난 날짜로 조회해도 주문이 없으면 추측하지 않고 `unknown`으로 남긴다 ([ADR 0013](./docs/adr/0013-close-kis-orders-by-order-date.md)).
 - **줄어든 체결 수량**: 누적 체결 수량이 이미 반영한 값보다 적게 조회되면 저장하지 않는다. 진행 중이라는 응답이면 다음 폴링이 다시 확인하고, 끝났다는 응답이면 기존 수량과 단가를 지킨 채 `unknown`으로 남긴다.
 - **체결 반영의 원자성**: 체결이 확인되면 주문 행 갱신과 포지션 갱신을 한 DB 트랜잭션(`TradingUnitOfWork`)으로 커밋한다. 중간에 실패하면 둘 다 사라져 다음 폴링이 같은 체결을 다시 반영한다. Redis 일일 손익 누적과 체결 알림은 커밋 뒤에만 한다 ([ADR 0015](./docs/adr/0015-settle-fills-in-one-transaction.md)).
+- **증권사 잔고 대조**: 5분마다 증권사 잔고와 `positions`의 수량을 비교한다. 미체결 주문이 있는 종목은 건너뛰고, 같은 차이가 연속 두 번 보이면 `position_mismatches`에 기록하고 알린 뒤 그 종목의 신규 매수만 거부한다. 매도와 손절은 막지 않고 포지션을 자동으로 고치지 않는다. 수량이 다시 맞으면 풀린다. 국내 주식은 평일 08시부터 18시까지만 비교하고, paper 코인은 비교할 잔고가 없어 뺀다 ([ADR 0020](./docs/adr/0020-block-buys-when-broker-balance-differs.md)).
 - **관측성**: `LOG_FORMAT=json`이면 모든 프로세스가 한 줄 JSON 로그를 남기고, 주문 제출·체결 반영은 `event`·`client_order_id` 필드로 찾을 수 있다. 주문 지표(`orders_total`, `order_fills_total`, `order_broker_seconds_*`)는 Redis 해시에 쌓이고 `GET /api/v1/metrics`(로그인 필요)가 Prometheus 텍스트로 보여준다 ([ADR 0017](./docs/adr/0017-structured-logs-and-order-metrics-in-redis.md)).
 - **자격증명 분리**: `.env`에서 paper/live 앱키·시크릿을 완전히 분리된 변수로 관리하고, 어느 쪽을 쓸지는 `broker/factory.py`의 `kis_credentials()` 한 곳에서만 고른다. KIS 어댑터는 자격증명을 생성자로만 받고, 토큰 갱신 task는 현재 모드의 토큰만 갱신한다.
 

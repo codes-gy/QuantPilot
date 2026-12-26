@@ -101,6 +101,8 @@ $C down                                 # 정지 (-v는 DB와 비상 정지 상�
   `migrate`가 실패하고 나머지 서비스가 뜨지 않습니다. [`docs/runbook.md`](../docs/runbook.md) 1절대로 지정한 뒤 다시 배포합니다.
 - 백테스트 마이그레이션(`e7b2c4d9f1a3`)은 새 테이블 3개와 `candles`의 유일 제약을 추가합니다. `candles`에 직접 넣은 중복 봉이
   있을 때만 실패하며, 그때는 중복 행을 정리한 뒤 다시 배포합니다.
+- 잔고 대조 마이그레이션(`a4d8f0b6c2e5`)은 새 테이블 `position_mismatches`만 추가합니다. 배포 뒤 첫 대조부터 증권사 수량과 다른
+  종목은 매수가 멈출 수 있습니다. [`docs/runbook.md`](../docs/runbook.md) 4-1절을 참고합니다.
 - 실전(live) 모드로 바꾸기 전에는 [`docs/runbook.md`](../docs/runbook.md) 체크리스트를 확인합니다.
 
 ## 메모리 구성 (1GB)
