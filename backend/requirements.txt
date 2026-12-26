@@ -8,7 +8,7 @@ sqlalchemy[asyncio]==2.0.35
 asyncpg==0.29.0
 alembic==1.13.2
 
-redis==5.0.8
+redis==8.2.1
 
 celery==5.4.0
 kombu==5.4.2  # celery의 의존성. 고정하지 않으면 redis-py 6.1 이상을 요구하는 최신판이 설치되어 워커가 뜨지 않음
