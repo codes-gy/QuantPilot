@@ -138,7 +138,7 @@ QUANTPILOT_TEST_DATABASE_URL=postgresql+asyncpg://qp:qp@127.0.0.1:55433/qp \
 QUANTPILOT_TEST_REDIS_URL=redis://127.0.0.1:56379/0 pytest -v   # 278 passed
 ```
 
-Flutter 앱: `cd frontend && flutter analyze && flutter test` (28개, Flutter 3.44.0 / Dart 3.12 이상).
+Flutter 앱: `cd frontend && flutter analyze && flutter test` (40개, Flutter 3.44.0 / Dart 3.12 이상).
 
 ## 진행 현황
 
@@ -154,8 +154,8 @@ Flutter 앱: `cd frontend && flutter analyze && flutter test` (28개, Flutter 3.
 | 실시간 알림·시세 | 주문 체결/거부/확인 필요 → 앱 알림줄, 시세 틱 → 실시간 시세 화면 (Redis Pub/Sub → API → `/ws/live`) | ✅ |
 | 일일 손실 한도 | 전체 계좌 단위 서킷브레이커 (매도 체결마다 실현손익 누적, 한도 초과 시 kill switch 자동 발동) | ✅ |
 | Kill switch 감사 로그 | 발동 사유를 Postgres에 영구 기록 (`GET /api/v1/risk/kill-switch/history`) | ✅ |
-| 테스트 | 백엔드 278개 (DB·Redis 없이 235개 + Postgres·Redis 필요 43개), 장애 시나리오 7개 포함 / Flutter 28개 | ✅ |
-| 백테스트 | `POST /api/v1/backtests`로 요청, `GET /api/v1/backtests`와 `/backtests/{id}`로 조회. 수익률, 최대 낙폭, 승률, 거래 목록, 단순 보유 비교 | 완료 (코인만, 국내 주식은 과거 시세 미지원) |
+| 테스트 | 백엔드 278개 (DB·Redis 없이 235개 + Postgres·Redis 필요 43개), 장애 시나리오 7개 포함 / Flutter 40개 | ✅ |
+| 백테스트 | `POST /api/v1/backtests`로 요청, `GET /api/v1/backtests`와 `/backtests/{id}`로 조회. 수익률, 최대 낙폭, 승률, 거래 목록, 단순 보유 비교. 앱은 전략 메뉴의 백테스트에서 실행하고 결과를 본다 | 완료 (코인만, 국내 주식은 과거 시세 미지원) |
 | 관측성 | JSON 구조화 로그, 주문 지표(`/api/v1/metrics`) | ✅ |
 | CI | GitHub Actions — 백엔드: ruff + import 스모크 + pytest (Postgres·Redis 서비스 포함), 프론트엔드: Flutter 3.44.0 고정 `analyze` + `test`, CodeQL(Python), Dependabot | ✅ |
 | Live 모드 안전장치 | `TRADING_MODE=live`인데 기본 시크릿/빈 KIS 자격증명이면 모든 백엔드 프로세스가 기동 거부 | ✅ |
@@ -181,7 +181,8 @@ Flutter 앱: `cd frontend && flutter analyze && flutter test` (28개, Flutter 3.
   계산하며, 슬리피지와 일일 손실 한도는 반영하지 않습니다. 결과가 실거래 성과를 뜻하지 않습니다.
 - 매수 사이징은 `max_position_size` 전량을 한 번에 사는 단순 규칙입니다.
 - Flutter `analyze`/`test`는 Docker `ghcr.io/cirruslabs/flutter:3.44.0`(Dart 3.12)에서 저장소 그대로 확인했습니다. Flutter 3.47 이상은
-  `material.dart` 폐기 경고로 analyze가 실패해 `material_ui`로 옮겨야 합니다. 실제 기기·브라우저 실행은 확인하지 않았습니다.
+  `material.dart` 폐기 경고로 analyze가 실패해 `material_ui`로 옮겨야 합니다. 실제 기기 실행은 확인하지 않았고,
+  브라우저(Edge)에서는 백테스트 화면만 확인했습니다.
 - 모의투자 5거래일 연속 운영은 아직 하지 않았습니다. 절차는 [`docs/runbook.md`](./docs/runbook.md) 8절에 있습니다.
 - 다음 단계 후보는 [`ARCHITECTURE.md`](./ARCHITECTURE.md) 8절을 참고하세요.
 

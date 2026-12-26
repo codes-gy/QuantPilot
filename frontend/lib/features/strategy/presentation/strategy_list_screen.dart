@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../backtest/presentation/backtest_screen.dart';
 import '../../market_watch/presentation/market_watch_screen.dart';
 import '../data/strategy_repository.dart';
 import '../domain/strategy.dart';
@@ -112,6 +113,14 @@ class _StrategyTileState extends ConsumerState<_StrategyTile> {
                 title: const Text('실시간 시세'),
                 onTap: () => Navigator.pop(ctx, 'live-price'),
               ),
+              ListTile(
+                key: const ValueKey('action-backtest'),
+                leading: const Icon(Icons.history),
+                title: const Text('백테스트'),
+                subtitle: s.assetClass == AssetClass.crypto ? null : const Text('코인 전략만 할 수 있어요.'),
+                enabled: s.assetClass == AssetClass.crypto,
+                onTap: () => Navigator.pop(ctx, 'backtest'),
+              ),
               if (active)
                 const ListTile(
                   leading: Icon(Icons.info_outline),
@@ -141,6 +150,10 @@ class _StrategyTileState extends ConsumerState<_StrategyTile> {
     if (action == 'live-price') {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(builder: (_) => MarketWatchScreen(symbol: s.symbol)),
+      );
+    } else if (action == 'backtest') {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => BacktestScreen(strategy: s)),
       );
     } else if (action == 'edit') {
       await Navigator.of(context).push(
