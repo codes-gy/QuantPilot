@@ -13,7 +13,7 @@ PSQL="$C exec postgres psql -U quantpilot -d quantpilot"
 
 - [ ] 서버 이미지가 포지션 모드 분리(Alembic `c3f1a9d2e7b4`) 이후 버전인가요?
   ```bash
-  $C run --rm migrate alembic current     # c3f1a9d2e7b4 (head) 가 나와야 함
+  $C run --rm migrate alembic current     # e7b2c4d9f1a3 (head) 가 나와야 함
   ```
 - [ ] 마이그레이션이 아래 메시지로 실패했다면, 기존 포지션이 모의/실전 중 어느 쪽인지 사람이 정해야 합니다.
   ```

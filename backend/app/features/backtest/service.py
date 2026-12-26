@@ -19,7 +19,7 @@ from app.features.strategy.service import StrategyNotFoundError, validate_runnab
 
 logger = get_logger(__name__)
 
-# 봉 간격별 최대 기간. 어느 간격이든 봉이 1만 개를 넘지 않게 잡았다 (업비트 조회 최대 45번).
+# 봉 간격별 최대 기간. 어느 간격이든 봉이 1만 개를 넘지 않게 잡았다 (업비트 조회 최대 약 50번).
 MAX_DAYS = {CandleInterval.M5: 31, CandleInterval.H1: 366, CandleInterval.D1: 1_826}
 LIST_LIMIT = 20
 

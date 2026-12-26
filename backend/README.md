@@ -15,6 +15,7 @@ docker compose up --build
 ## 서비스 구성
 
 `api`, `ingestor`(시세 수집), `strategy-runner`(전략 평가), `celery-worker`(주문 실행),
+`celery-backtest-worker`(백테스트 실행, 운영 구성에서는 `COMPOSE_PROFILES=backtest`일 때만),
 `celery-beat`(정기 작업), `postgres`, `redis` — 각 역할은 `ARCHITECTURE.md` 3절 참고.
 
 ## 사용자 계정 생성
