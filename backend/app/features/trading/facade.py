@@ -113,53 +113,61 @@ class OrderExecutionFacade:
         """신호 발생 -> 리스크 재확인 -> 주문 기록 -> 브로커 제출 -> 결과 반영까지 전 과정을 담당.
 
         client_order_id는 호출부(전략 러너 등 최초 신호 발생 지점)에서 미리 발급해
-        넘기는 것을 권장한다 — Celery 재시도 시에도 동일 키를 유지해야 브로커 측
-        중복 주문을 막을 수 있기 때문이다. 넘기지 않으면 이 호출 한정으로 새로 발급한다
-        (재시도 없는 단발성 호출에서만 안전).
+        넘기는 것을 권장한다. 같은 task가 두 번 전달돼도 같은 키면 한 번만 보낸다.
+        넘기지 않으면 이 호출 한정으로 새로 발급한다.
 
         max_position_size는 매수 주문에 필수다 — 값이 없으면 한도를 확인할 수 없으므로
         매수를 거부한다 (실패 시 주문하지 않는 쪽을 택한다).
         """
         client_order_id = client_order_id or str(uuid.uuid4())
 
-        # 1. 멱등성 체크 — 같은 client_order_id가 다시 들어오면 브로커로 다시 보내지 않는다.
-        #    PENDING으로 남은 주문도 마찬가지다: 이전 시도가 브로커 호출 도중 죽었다면 실제로는
-        #    접수됐을 수 있으므로, 재전송 대신 그대로 돌려주고 사람이 확인하게 한다.
-        existing = await self._orders.get_by_client_order_id(client_order_id)
-        if existing is not None:
-            if existing.status in (OrderStatus.PENDING, OrderStatus.UNKNOWN):
-                logger.warning(
-                    "order %s is %s with unknown broker outcome; not resending", client_order_id, existing.status
+        # 1~3은 종목 단위 잠금 안에서 한다. 큐에 밀린 같은 종목 주문이 여러 워커에서 함께 실행돼도, 뒤에 온 쪽은
+        # 앞 주문이 기록(커밋)된 뒤에 한도를 계산한다. add()의 커밋이 잠금을 풀어서 브로커 호출은 잠금 밖이다.
+        try:
+            await self._uow.lock_symbol(symbol)
+
+            # 1. 멱등성 체크 — 같은 client_order_id가 다시 들어오면 브로커로 다시 보내지 않는다.
+            #    PENDING으로 남은 주문도 마찬가지다: 이전 시도가 브로커 호출 도중 죽었다면 실제로는
+            #    접수됐을 수 있으므로, 재전송 대신 그대로 돌려주고 사람이 확인하게 한다.
+            existing = await self._orders.get_by_client_order_id(client_order_id)
+            if existing is not None:
+                await self._uow.commit()  # 바뀐 것은 없다. 잠금만 푼다.
+                if existing.status in (OrderStatus.PENDING, OrderStatus.UNKNOWN):
+                    logger.warning(
+                        "order %s is %s with unknown broker outcome; not resending", client_order_id, existing.status
+                    )
+                else:
+                    logger.info("order already processed, skipping resubmission: %s", client_order_id)
+                return existing
+
+            # 2. 리스크 재확인 — kill switch는 신호 평가 시점과 실행 시점 사이에 바뀔 수 있어
+            #    반드시 여기서 다시 체크한다.
+            await self._risk_guard.assert_can_trade()
+
+            # 2-1. 포지션 한도/보유 수량 재확인 — 신호 평가 시점의 판단을 믿지 않고, 주문 직전에
+            #      DB의 보유 수량과 미체결 수량으로 다시 계산한다.
+            await self._assert_position_limits(
+                symbol=symbol, side=side, quantity=quantity, max_position_size=max_position_size
+            )
+
+            # 3. 주문 레코드 선기록 (status=pending) — 브로커 호출 전에 먼저 남겨야 감사 추적이 된다.
+            order = await self._orders.add(
+                Order(
+                    client_order_id=client_order_id,
+                    strategy_id=strategy_id,
+                    asset_class=asset_class,
+                    symbol=symbol,
+                    side=side,
+                    order_type=order_type,
+                    quantity=quantity,
+                    price=price,
+                    status=OrderStatus.PENDING,
+                    trading_mode=trading_mode,
                 )
-            else:
-                logger.info("order already processed, skipping resubmission: %s", client_order_id)
-            return existing
-
-        # 2. 리스크 재확인 — kill switch는 신호 평가 시점과 실행 시점 사이에 바뀔 수 있어
-        #    반드시 여기서 다시 체크한다 (KillSwitchEngagedError/RiskLimitExceededError는
-        #    재시도 대상이 아니므로 호출부에서 autoretry_for에 포함시키지 않는다).
-        await self._risk_guard.assert_can_trade()
-
-        # 2-1. 포지션 한도/보유 수량 재확인 — 신호 평가 시점의 판단을 믿지 않고, 주문 직전에
-        #      DB의 보유 수량과 미체결 매수 수량으로 다시 계산한다.
-        await self._assert_position_limits(
-            symbol=symbol, side=side, quantity=quantity, max_position_size=max_position_size
-        )
-
-        # 3. 주문 레코드 선기록 (status=pending) — 브로커 호출 전에 먼저 남겨야 감사 추적이 된다.
-        order = Order(
-            client_order_id=client_order_id,
-            strategy_id=strategy_id,
-            asset_class=asset_class,
-            symbol=symbol,
-            side=side,
-            order_type=order_type,
-            quantity=quantity,
-            price=price,
-            status=OrderStatus.PENDING,
-            trading_mode=trading_mode,
-        )
-        order = await self._orders.add(order)
+            )
+        except BaseException:
+            await self._rollback_quietly()  # 거부된 주문이 잠금을 쥔 채 남지 않게 한다
+            raise
 
         # 4. 브로커 제출. 실패하면 주문을 최종 상태로 남기고 예외를 그대로 올린다 (재전송 없음).
         #    - 확실히 접수되지 않음(BrokerAPIError, 어댑터의 사전 검증 거부) -> REJECTED
@@ -200,6 +208,7 @@ class OrderExecutionFacade:
         filled = result.filled_quantity > 0 and result.avg_fill_price is not None
         realized_pnl = 0.0
         try:
+            await self._uow.lock_symbol(symbol)
             order.broker_order_id = result.broker_order_id
             order.status = OrderStatus(result.status)
             order.filled_quantity = result.filled_quantity
@@ -282,9 +291,15 @@ class OrderExecutionFacade:
                 )
             open_buys = await self._orders.open_buy_quantity(symbol)
             await self._risk_guard.check_position_size(held + open_buys + quantity, max_position_size)
-        elif quantity > held:
-            # 보유 수량보다 많이 팔면 공매도가 되거나 브로커가 거부한다 — 내보내지 않는다.
-            raise RiskLimitExceededError(f"{symbol} sell quantity {quantity} exceeds held quantity {held}")
+            return
+
+        # 보유 수량보다 많이 팔면 공매도가 되거나 브로커가 거부하므로 내보내지 않는다. 미체결 매도는 아직
+        # 포지션에서 빠지지 않았을 뿐 이미 팔기로 한 수량이라, 빼지 않으면 같은 보유분을 두 번 판다.
+        open_sells = await self._orders.open_sell_quantity(symbol)
+        if quantity > held - open_sells:
+            raise RiskLimitExceededError(
+                f"{symbol} sell quantity {quantity} exceeds held quantity {held} minus open sells {open_sells}"
+            )
 
     async def apply_broker_fill_update(
         self,
@@ -312,11 +327,13 @@ class OrderExecutionFacade:
         # 포지션/손익에 반영하고 나머지는 건너뛴다.
         # 주문 행 조건부 갱신과 포지션 갱신은 한 트랜잭션이다. 포지션을 쓰기 전에 프로세스가 죽으면
         # 주문 행 갱신도 사라져서, 다음 폴링이 같은 체결을 다시 보고 반영한다 (체결이 빠지지 않음).
-        client_order_id = order.client_order_id
+        client_order_id, symbol = order.client_order_id, order.symbol
         settle = newly_filled > 0 and avg_fill_price is not None
         fill_price = 0.0
         realized_pnl = 0.0
         try:
+            # 한도 확인(submit_order)이 "주문은 체결로 바뀌었는데 포지션은 아직"인 중간을 읽지 않게 한다.
+            await self._uow.lock_symbol(symbol)
             claimed = await self._orders.record_fill_progress(
                 order, status=status, filled_quantity=filled_quantity, avg_fill_price=avg_fill_price
             )
@@ -347,7 +364,7 @@ class OrderExecutionFacade:
         if status in (OrderStatus.REJECTED, OrderStatus.CANCELLED):
             await self._notify(f"order_{status.value}", order, f"체결 {filled_quantity:g}")
         elif status is OrderStatus.UNKNOWN:
-            await self._notify("order_unknown", order, "증권사에서 주문을 찾지 못했어요. 주문 내역을 확인해 주세요")
+            await self._notify("order_unknown", order, "증권사 조회 결과로 주문 상태를 정할 수 없어요. 주문 내역을 확인해 주세요")
 
         return order
 

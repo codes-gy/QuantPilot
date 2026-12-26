@@ -79,11 +79,17 @@ class SqlAlchemyOrderRepository(OrderRepository):
         return result.first() is not None
 
     async def open_buy_quantity(self, symbol: str) -> float:
+        return await self._open_quantity(symbol, "buy")
+
+    async def open_sell_quantity(self, symbol: str) -> float:
+        return await self._open_quantity(symbol, "sell")
+
+    async def _open_quantity(self, symbol: str, side: str) -> float:
         result = await self._db.execute(
             select(func.coalesce(func.sum(Order.quantity - Order.filled_quantity), 0.0))
             .where(Order.trading_mode == self._mode)
             .where(Order.symbol == symbol)
-            .where(Order.side == "buy")
+            .where(Order.side == side)
             .where(Order.status.in_([s.value for s in _NON_FINAL_STATUSES]))
         )
         return float(result.scalar_one())
@@ -136,7 +142,12 @@ class SqlAlchemyPositionRepository(PositionRepository):
 
     async def get_by_symbol(self, symbol: str) -> Position | None:
         result = await self._db.execute(
-            select(Position).where(Position.trading_mode == self._mode).where(Position.symbol == symbol)
+            select(Position)
+            .where(Position.trading_mode == self._mode)
+            .where(Position.symbol == symbol)
+            # 이 세션이 전에 읽어 둔 객체가 있어도 지금 DB 값으로 채운다. 그러지 않으면 lock_symbol로
+            # 기다린 뒤에도 기다리기 전의 수량으로 계산한다.
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
@@ -169,6 +180,11 @@ class SqlAlchemyTradingUnitOfWork(TradingUnitOfWork):
 
     def __init__(self, db: AsyncSession) -> None:
         self._db = db
+
+    async def lock_symbol(self, symbol: str) -> None:
+        # 주문 행이 아직 없는 종목도 잠가야 해서 행 잠금 대신 advisory lock을 쓴다.
+        # 프로세스가 죽으면 연결이 끊기면서 Postgres가 풀어 준다.
+        await self._db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"order:{symbol}", 0))))
 
     async def commit(self) -> None:
         await self._db.commit()

@@ -3,7 +3,7 @@
 Redis 시세 pub/sub을 구독하다가 틱이 들어올 때마다 해당 심볼을 감시하는 전략만 골라
 evaluate 하는 이벤트 기반 구조 — polling 대신 이 방식을 쓰는 이유는 초 단위 미만의
 반응 지연을 없애기 위함. 신호가 발생하면 risk.guard를 통과한 뒤 trading.tasks의
-Celery task로 실행을 위임한다 (주문 자체는 재시도가 필요한 부수효과라 Celery가 적합).
+Celery task로 실행을 위임한다 (브로커 응답을 기다리는 동안 시세 처리를 멈추지 않으려고 큐로 나눈다).
 
 활성 전략 목록은 REFRESH_INTERVAL_SECONDS마다 DB에서 다시 읽어 구독 심볼을 갱신한다
 (전략을 새로 추가/일시정지해도 재배포 없이 다음 주기에 반영됨). Redis pub/sub 자체는
@@ -81,6 +81,7 @@ async def _evaluate_strategy(
     if await _has_open_order(strategy.symbol):
         return
 
+    # 큐에 오래 머문 주문은 만료돼 버려진다(tasks.py). 그때는 주문 행이 없으므로 쿨다운 뒤 다음 틱이 다시 낸다.
     signal = decision.signal
     submit_order_task.delay(
         client_order_id=str(uuid.uuid4()),

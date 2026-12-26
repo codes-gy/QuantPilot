@@ -42,11 +42,17 @@ class InMemoryOrderRepository(OrderRepository):
         ]
 
     async def open_buy_quantity(self, symbol: str) -> float:
+        return self._open_quantity(symbol, "buy")
+
+    async def open_sell_quantity(self, symbol: str) -> float:
+        return self._open_quantity(symbol, "sell")
+
+    def _open_quantity(self, symbol: str, side: str) -> float:
         non_final = {OrderStatus.PENDING, OrderStatus.ACCEPTED, OrderStatus.PARTIALLY_FILLED, OrderStatus.UNKNOWN}
         return sum(
             order.quantity - (order.filled_quantity or 0.0)
             for order in self._orders_by_client_id.values()
-            if order.symbol == symbol and order.side == "buy" and OrderStatus(order.status) in non_final
+            if order.symbol == symbol and order.side == side and OrderStatus(order.status) in non_final
         )
 
     async def record_fill_progress(
@@ -86,6 +92,10 @@ class InMemoryUnitOfWork(TradingUnitOfWork):
     def __init__(self) -> None:
         self.commits = 0
         self.rollbacks = 0
+        self.locked: list[str] = []
+
+    async def lock_symbol(self, symbol: str) -> None:
+        self.locked.append(symbol)
 
     async def commit(self) -> None:
         self.commits += 1
@@ -826,3 +836,48 @@ async def test_order_events_are_logged_with_structured_fields(orders, positions,
     assert (events[0].client_order_id, events[0].symbol, events[0].status, events[0].trading_mode) == (
         "cid-log", "005930", "accepted", "paper"
     )
+
+
+# --- 매도 한도: 미체결 매도 차감 ---
+
+
+async def _facade_holding(orders, positions, kill_switch, quantity, broker):
+    await positions.upsert(
+        Position(trading_mode="paper", asset_class="kr_stock", symbol="005930", quantity=quantity, avg_entry_price=1)
+    )
+    return OrderExecutionFacade(
+        uow=InMemoryUnitOfWork(), orders=orders, positions=positions,
+        risk_guard=RiskGuard(kill_switch=kill_switch), broker=broker,
+    )
+
+
+async def test_sell_is_refused_when_open_sell_already_covers_the_holding(orders, positions, kill_switch):
+    broker = FakeBroker(OrderResult(broker_order_id="b1", status="accepted"))
+    facade = await _facade_holding(orders, positions, kill_switch, 10, broker)
+    await facade.submit_order(symbol="005930", side="sell", asset_class="kr_stock", quantity=10, client_order_id="s1")
+
+    with pytest.raises(RiskLimitExceededError):
+        await facade.submit_order(
+            symbol="005930", side="sell", asset_class="kr_stock", quantity=10, client_order_id="s2"
+        )
+    assert len(broker.calls) == 1
+
+
+async def test_sell_of_the_remaining_quantity_is_allowed(orders, positions, kill_switch):
+    """10주 보유, 미체결 매도 4주: 6주까지는 팔 수 있고 7주는 안 된다."""
+    broker = FakeBroker(OrderResult(broker_order_id="b1", status="accepted"))
+    facade = await _facade_holding(orders, positions, kill_switch, 10, broker)
+    await facade.submit_order(symbol="005930", side="sell", asset_class="kr_stock", quantity=4, client_order_id="s1")
+    with pytest.raises(RiskLimitExceededError):
+        await facade.submit_order(symbol="005930", side="sell", asset_class="kr_stock", quantity=7, client_order_id="s2")
+    await facade.submit_order(symbol="005930", side="sell", asset_class="kr_stock", quantity=6, client_order_id="s3")
+    assert [c.quantity for c in broker.calls] == [4, 6]
+
+
+async def test_rejected_sell_does_not_reduce_what_can_be_sold(orders, positions, kill_switch):
+    facade = await _facade_holding(orders, positions, kill_switch, 10, FakeBroker(BrokerAPIError("rt_cd=1")))
+    for cid in ("s1", "s2"):  # 두 번째도 한도가 아니라 브로커까지 가서 거부된다
+        with pytest.raises(BrokerAPIError):
+            await facade.submit_order(
+                symbol="005930", side="sell", asset_class="kr_stock", quantity=10, client_order_id=cid
+            )
