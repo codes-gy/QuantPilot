@@ -327,9 +327,10 @@ async def test_server_error_with_failed_lookup_is_unknown(lookup):
         await _buy(_order_flow(httpx.Response(500, text="oops"), lookup))
 
 
-async def test_server_error_with_order_absent_is_a_definite_failure():
+@pytest.mark.parametrize("code", [500, 503])
+async def test_server_error_with_order_absent_is_a_definite_failure(code):
     with pytest.raises(BrokerAPIError):
-        await _buy(_order_flow(httpx.Response(500, text="oops"), NOT_FOUND))
+        await _buy(_order_flow(httpx.Response(code, text="oops"), NOT_FOUND))
 
 
 async def test_server_error_with_order_present_returns_that_order():
@@ -342,7 +343,9 @@ async def test_server_error_with_order_present_returns_that_order():
     [
         httpx.ReadTimeout("no response"),
         httpx.RemoteProtocolError("disconnected"),
+        httpx.Response(502, text="bad gateway"),
         httpx.Response(504, text="gateway timeout"),
+        httpx.Response(408, text="request timeout"),
         httpx.Response(201, text="<html>"),
         httpx.Response(201, json={"state": "wait"}),
         httpx.Response(400, json={"error": {"name": "duplicate_identifier"}}),

@@ -187,10 +187,9 @@ class UpbitBrokerAdapter(BrokerAdapter):
                     order, f"unreadable response (HTTP {code}): {exc!r}", absent_means_failed=False
                 )
         if code >= 500:
-            # 504(Cloudflare는 524)는 중간 서버가 기다리다 포기한 것이라, 주문이 아직 처리 중일 수 있다.
-            return await self._resolve_uncertain_order(
-                order, f"HTTP {code}", absent_means_failed=code not in (504, 524)
-            )
+            # 500과 503은 거래소가 스스로 끝낸 응답으로 본다. 502, 504 등은 중간 서버가 대신 답한 것이라, 뒤에서
+            # 주문이 아직 처리 중일 수 있다.
+            return await self._resolve_uncertain_order(order, f"HTTP {code}", absent_means_failed=code in (500, 503))
         if code == 408 or "identifier" in response.text:
             # 요청 시간 초과, 또는 같은 identifier의 주문이 이미 있다는 거절
             return await self._resolve_uncertain_order(

@@ -2,7 +2,7 @@
 
 > 실시간 시세로 전략을 평가해 KIS(국내 주식)·Upbit(코인) 주문까지 자동으로 내는 1인용 자동매매 백엔드 + Flutter 앱.
 > 주문 직전 리스크 재확인, 모의/실전 데이터 분리, 결과 불명 주문 재전송 금지, 체결 중복 반영 방지, 체결 반영 원자성을
-> 백엔드 테스트 326개(Postgres·Redis 포함)와 장애 시나리오 테스트로 확인합니다.
+> 백엔드 테스트 329개(Postgres·Redis 포함)와 장애 시나리오 테스트로 확인합니다.
 
 <!-- TODO: 시연 GIF/스크린샷 경로가 생기면 여기에 추가 (현재 저장소에 없음) -->
 
@@ -127,7 +127,7 @@ pytest -v
 
 DB/Redis 없이도 통과합니다 (RiskGuard/OrderExecutionFacade는 포트 인터페이스에만 의존하도록
 설계되어 있어, 테스트에서는 인메모리 fake로 대체합니다). 이 경우 Postgres가 필요한 `tests/db`와 실제 Redis가
-필요한 테스트는 건너뜁니다 (274 passed, 52 skipped). 장애 시나리오만 돌리려면 `pytest tests/scenarios -v`.
+필요한 테스트는 건너뜁니다 (277 passed, 52 skipped). 장애 시나리오만 돌리려면 `pytest tests/scenarios -v`.
 
 마이그레이션, 저장소의 모드 필터, 동시 폴링, Redis 락·알림 릴레이까지 확인하려면 **비어 있는 테스트 전용**
 Postgres와 Redis를 지정합니다 (DB 테스트가 스키마를 지웠다 다시 만듭니다):
@@ -137,7 +137,7 @@ docker run -d --rm --name qp-test-pg -e POSTGRES_USER=qp -e POSTGRES_PASSWORD=qp
   -e POSTGRES_DB=qp -p 127.0.0.1:55433:5432 postgres:16-alpine
 docker run -d --rm --name qp-test-redis -p 127.0.0.1:56379:6379 redis:7-alpine
 QUANTPILOT_TEST_DATABASE_URL=postgresql+asyncpg://qp:qp@127.0.0.1:55433/qp \
-QUANTPILOT_TEST_REDIS_URL=redis://127.0.0.1:56379/0 pytest -v   # 326 passed
+QUANTPILOT_TEST_REDIS_URL=redis://127.0.0.1:56379/0 pytest -v   # 329 passed
 ```
 
 Flutter 앱: `cd frontend && flutter analyze && flutter test` (40개, Flutter 3.44.0 / Dart 3.12 이상).
@@ -156,7 +156,7 @@ Flutter 앱: `cd frontend && flutter analyze && flutter test` (40개, Flutter 3.
 | 실시간 알림·시세 | 주문 체결/거부/확인 필요 → 앱 알림줄, 시세 틱 → 실시간 시세 화면 (Redis Pub/Sub → API → `/ws/live`) | ✅ |
 | 일일 손실 한도 | 전체 계좌 단위 서킷브레이커 (매도 체결마다 실현손익 누적, 한도 초과 시 kill switch 자동 발동) | ✅ |
 | Kill switch 감사 로그 | 발동 사유를 Postgres에 영구 기록 (`GET /api/v1/risk/kill-switch/history`) | ✅ |
-| 테스트 | 백엔드 326개 (DB·Redis 없이 274개 + Postgres·Redis 필요 52개), 장애 시나리오 7개 포함 / Flutter 40개 | ✅ |
+| 테스트 | 백엔드 329개 (DB·Redis 없이 277개 + Postgres·Redis 필요 52개), 장애 시나리오 7개 포함 / Flutter 40개 | ✅ |
 | 백테스트 | `POST /api/v1/backtests`로 요청, `GET /api/v1/backtests`와 `/backtests/{id}`로 조회. 수익률, 최대 낙폭, 승률, 거래 목록, 단순 보유 비교. 앱은 전략 메뉴의 백테스트에서 실행하고 결과를 본다 | 완료 (코인만, 국내 주식은 과거 시세 미지원) |
 | 관측성 | JSON 구조화 로그, 주문 지표(`/api/v1/metrics`) | ✅ |
 | CI | GitHub Actions — 백엔드: ruff + import 스모크 + pytest (Postgres·Redis 서비스 포함), 프론트엔드: Flutter 3.44.0 고정 `analyze` + `test`, CodeQL(Python), Dependabot | ✅ |
