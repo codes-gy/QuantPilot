@@ -104,24 +104,29 @@ async def test_signal_on_last_bar_is_not_filled():
 
 
 async def test_past_trades_do_not_change_when_the_future_changes():
-    """미래 데이터를 보지 않는다는 증명: 어느 지점에서 자르든, 뒤를 어떻게 바꾸든 그 전 체결은 같다."""
+    """미래 데이터를 보지 않는다는 증명: 체결 시각 뒤의 값을 바꿔도 그때까지의 체결은 같다.
+
+    cut번 봉은 시가만 남기고 나머지 값과 그 뒤 봉을 모두 바꾼다. cut번 봉 시가에 체결된 것까지 같아야 한다.
+    """
     bars = _bars(*[(c + 37 * (i % 3), c) for i, c in enumerate(CLOSES)])
     full = await _run(bars)
     assert full.closed_trades >= 3
 
-    def fills(result, before: datetime):
+    def fills(result, until: datetime):
         events = []
         for t in result.trades:
             events += [("buy", t.entry_at, t.entry_price)]
             events += [("sell", t.exit_at, t.exit_price, t.pnl)] if t.exit_at else []
-        return [e for e in events if e[1] < before]
+        return [e for e in events if e[1] <= until]
 
-    for cut in range(2, len(bars)):
-        crashed = bars[:cut] + [
-            dataclasses.replace(b, open=1.0, high=1.0, low=1.0, close=1.0) for b in bars[cut:]
-        ]
-        assert fills(await _run(bars[:cut]), _hour(cut)) == fills(full, _hour(cut))
-        assert fills(await _run(crashed), _hour(cut)) == fills(full, _hour(cut))
+    for cut in range(1, len(bars)):
+        expected = fills(full, _hour(cut))
+        for close in (1.0, 9_999.0, 99_999.0):
+            changed = [dataclasses.replace(bars[cut], high=close, low=close, close=close)] + [
+                dataclasses.replace(b, open=close, high=close, low=close, close=close) for b in bars[cut + 1 :]
+            ]
+            assert fills(await _run(bars[:cut] + changed), _hour(cut)) == expected
+        assert fills(await _run(bars[: cut + 1]), _hour(cut)) == expected
 
 
 async def test_fill_ignores_everything_but_the_open_of_the_fill_bar():
