@@ -107,6 +107,10 @@ class InMemoryUnitOfWork(TradingUnitOfWork):
 class InMemoryPositionRepository(PositionRepository):
     def __init__(self) -> None:
         self._positions_by_symbol: dict[str, Position] = {}
+        self.mismatched: set[str] = set()
+
+    async def has_confirmed_mismatch(self, symbol: str) -> bool:
+        return symbol in self.mismatched
 
     async def get_by_symbol(self, symbol: str) -> Position | None:
         return self._positions_by_symbol.get(symbol)

@@ -6,7 +6,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from kombu import Connection
 
+from app.celery_app import celery_app
 from app.features.strategy.submit_guard import SELL_COOLDOWN_SECONDS
+from app.features.trading.reconciliation import CONFIRM_AFTER
 from app.features.trading.tasks import submit_order_task
 
 
@@ -40,3 +42,12 @@ def test_delay_puts_the_expiry_into_the_queued_message():
             message.ack()
     expires = datetime.fromisoformat(message.headers["expires"])
     assert timedelta(0) < expires - before <= timedelta(seconds=submit_order_task.expires + 1)
+
+
+def test_balance_reconciliation_is_scheduled_on_the_existing_worker_queue():
+    """운영 서버 메모리가 1GB라 새 프로세스 없이 주문 워커가 처리한다. 밀린 대조는 다음 주기 전에 버린다."""
+    entry = celery_app.conf.beat_schedule["reconcile-balances"]
+    assert entry["task"] in celery_app.tasks
+    assert "queue" not in entry["options"]
+    assert entry["options"]["expires"] < entry["schedule"]
+    assert timedelta(seconds=entry["schedule"]) >= CONFIRM_AFTER

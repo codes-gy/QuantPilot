@@ -289,6 +289,10 @@ class OrderExecutionFacade:
                 raise RiskLimitExceededError(
                     f"{symbol} buy refused: max position size unknown (strategy not found or not active)"
                 )
+            if await self._positions.has_confirmed_mismatch(symbol):
+                raise RiskLimitExceededError(
+                    f"{symbol} buy refused: held quantity differs from the broker balance; see docs/runbook.md 4-1"
+                )
             open_buys = await self._orders.open_buy_quantity(symbol)
             await self._risk_guard.check_position_size(held + open_buys + quantity, max_position_size)
             return

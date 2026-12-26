@@ -45,6 +45,9 @@ class InMemoryPositionRepository(PositionRepository):
     async def get_by_symbol(self, symbol: str) -> Position | None:
         return next((p for p in self._positions if p.symbol == symbol), None)
 
+    async def has_confirmed_mismatch(self, symbol: str) -> bool:
+        raise NotImplementedError
+
     async def upsert(self, position: Position) -> Position:
         raise NotImplementedError
 

@@ -110,6 +110,9 @@ class InMemoryPositions(PositionRepository):
     async def list_all(self) -> list[Position]:
         return list(self._positions.values())
 
+    async def has_confirmed_mismatch(self, symbol: str) -> bool:
+        return False
+
 
 class NoTransaction(TradingUnitOfWork):
     async def lock_symbol(self, symbol: str) -> None:
