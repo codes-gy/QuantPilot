@@ -219,12 +219,15 @@ async def test_balance_maps_krw_markets():
                 {"currency": "KRW", "balance": "55.6", "unit_currency": "KRW"},
                 {"currency": "BTC", "balance": "0.001", "unit_currency": "KRW"},
                 {"currency": "ETH", "balance": "0", "unit_currency": "KRW"},
+                {"currency": "XRP", "balance": "2", "locked": "3", "unit_currency": "KRW"},
+                {"currency": "SOL", "balance": "0", "locked": "1.5", "unit_currency": "KRW"},
             ],
         )
 
     balance = await _adapter(handler).get_balance()
     assert balance.cash == pytest.approx(55.6)
-    assert balance.positions == {"KRW-BTC": 0.001}
+    # 매도 주문에 묶인 수량(locked)도 아직 보유 중이다
+    assert balance.positions == {"KRW-BTC": 0.001, "KRW-XRP": 5, "KRW-SOL": 1.5}
 
 
 def test_fmt_number_never_uses_exponent():

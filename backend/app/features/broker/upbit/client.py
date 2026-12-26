@@ -250,10 +250,12 @@ class UpbitBrokerAdapter(BrokerAdapter):
         for account in data:
             currency = account["currency"]
             balance = float(account["balance"])
+            # 매도 주문에 묶인 수량(locked)은 balance에서 빠져 있지만 아직 보유 중이다.
+            held = balance + float(account.get("locked") or 0)
             if currency == "KRW":
                 cash = balance
-            elif balance > 0 and account.get("unit_currency", "KRW") == "KRW":
-                positions[f"KRW-{currency}"] = balance
+            elif held > 0 and account.get("unit_currency", "KRW") == "KRW":
+                positions[f"KRW-{currency}"] = held
         return Balance(cash=cash, positions=positions)
 
     async def get_order_fill_status(self, broker_order_id: str, ordered_at: datetime | None = None) -> OrderResult:
