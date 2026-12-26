@@ -31,7 +31,12 @@ import httpx
 import jwt
 
 from app.core.config import get_settings
-from app.core.exceptions import BrokerAPIError, RiskLimitExceededError, SymbolNotFoundError
+from app.core.exceptions import (
+    BrokerAPIError,
+    BrokerOrderStateUnknownError,
+    RiskLimitExceededError,
+    SymbolNotFoundError,
+)
 from app.core.logging import get_logger
 from app.features.broker.base import (
     AssetClass,
@@ -97,11 +102,15 @@ class UpbitBrokerAdapter(BrokerAdapter):
         return data
 
     async def _get_current_price(self, market: str) -> float:
-        response = await self._http.get("/v1/ticker", params={"markets": market})
-        data = self._raise_for_error(response, "ticker")
-        if not data:
-            raise BrokerAPIError(f"Upbit ticker returned no data for {market}")
-        return float(data[0]["trade_price"])
+        """주문을 보내기 전 현재가 조회. 어떤 이유로 실패하든 주문은 나가지 않았으므로 BrokerAPIError로 올린다."""
+        try:
+            response = await self._http.get("/v1/ticker", params={"markets": market})
+            data = self._raise_for_error(response, "ticker")
+            return float(data[0]["trade_price"])
+        except BrokerAPIError:
+            raise
+        except Exception as exc:
+            raise BrokerAPIError(f"Upbit order not sent (ticker lookup failed for {market}): {exc!r}") from exc
 
     async def get_quote(self, symbol: str) -> Quote:
         """공개 ticker + 마켓 목록(한글 이름). 인증이 필요 없어 paper 모드에서도 쓸 수 있다."""
@@ -149,7 +158,7 @@ class UpbitBrokerAdapter(BrokerAdapter):
             params.update(ord_type="market", volume=_fmt_number(order.quantity))
 
         if notional < MIN_ORDER_KRW:
-            # 재시도해도 해결되지 않는 문제라 BrokerAPIError(재시도 대상)가 아닌 리스크 오류로 올린다.
+            # 거래소 오류가 아니라 보내기 전에 우리가 거부한 것이라 리스크 오류로 올린다.
             raise RiskLimitExceededError(
                 f"Upbit 최소 주문 금액({MIN_ORDER_KRW:,}원) 미만: 약 {notional:,.0f}원"
             )
@@ -157,23 +166,64 @@ class UpbitBrokerAdapter(BrokerAdapter):
         if order.client_order_id:
             params["identifier"] = order.client_order_id
 
-        response = await self._http.post("/v1/orders", json=params, headers=self._auth_headers(params))
-        if response.status_code >= 400 and order.client_order_id:
-            # Celery 재시도로 같은 identifier가 다시 들어온 경우: 이전 시도가 실제로는
-            # 접수됐을 수 있으니, 새로 주문하지 말고 기존 주문 상태를 그대로 돌려준다.
-            existing = await self._find_by_identifier(order.client_order_id)
-            if existing is not None:
-                logger.info("Upbit order already exists for identifier %s", order.client_order_id)
-                return existing
-        data = self._raise_for_error(response, "place order")
-        return self._to_result(data)
+        # 오류 구분은 ADR 0009를 따른다 (KIS 어댑터와 같음).
+        # - BrokerAPIError: 접수되지 않은 게 확실함 (연결 실패, 거절 사유가 있는 4xx, 5xx 뒤 조회에서 주문 없음)
+        # - BrokerOrderStateUnknownError: 접수됐을 수 있음
+        # KIS와 달리 identifier로 우리 주문을 정확히 찾을 수 있어, 응답이 불확실하면 조회로 먼저 확인한다.
+        headers = self._auth_headers(params)
+        try:
+            response = await self._http.post("/v1/orders", json=params, headers=headers)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            raise BrokerAPIError(f"Upbit order not sent (connection failed): {exc!r}") from exc
+        except httpx.HTTPError as exc:
+            return await self._resolve_uncertain_order(order, repr(exc), absent_means_failed=False)
 
-    async def _find_by_identifier(self, identifier: str) -> OrderResult | None:
-        params = {"identifier": identifier}
-        response = await self._http.get("/v1/order", params=params, headers=self._auth_headers(params))
-        if response.status_code >= 400:
-            return None
-        return self._to_result(response.json())
+        code = response.status_code
+        if code < 400:
+            try:
+                return self._to_result(response.json())
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                return await self._resolve_uncertain_order(
+                    order, f"unreadable response (HTTP {code}): {exc!r}", absent_means_failed=False
+                )
+        if code >= 500:
+            # 504(Cloudflare는 524)는 중간 서버가 기다리다 포기한 것이라, 주문이 아직 처리 중일 수 있다.
+            return await self._resolve_uncertain_order(
+                order, f"HTTP {code}", absent_means_failed=code not in (504, 524)
+            )
+        if code == 408 or "identifier" in response.text:
+            # 요청 시간 초과, 또는 같은 identifier의 주문이 이미 있다는 거절
+            return await self._resolve_uncertain_order(
+                order, f"HTTP {code} {response.text[:200]}", absent_means_failed=False
+            )
+        # 나머지 4xx는 거절이 확실하다. _raise_for_error가 BrokerAPIError를 올린다.
+        return self._to_result(self._raise_for_error(response, "place order"))
+
+    async def _resolve_uncertain_order(
+        self, order: OrderRequest, reason: str, *, absent_means_failed: bool
+    ) -> OrderResult:
+        """접수 여부가 불확실한 주문을 identifier로 찾아본다. 찾으면 그 주문의 상태를 돌려준다.
+
+        absent_means_failed: 조회에 없을 때(404) 접수되지 않은 것으로 봐도 되는지. 요청 처리가 끝났다는 응답을
+        받은 경우에만 True다. 조회 자체가 실패하면 항상 접수 여부를 모르는 것으로 본다.
+        """
+        what = f"Upbit order {order.client_order_id} ({order.symbol} {order.side} {order.quantity})"
+        if not order.client_order_id:
+            raise BrokerOrderStateUnknownError(f"{what} outcome unknown: {reason}")
+
+        params = {"identifier": order.client_order_id}
+        try:
+            response = await self._http.get("/v1/order", params=params, headers=self._auth_headers(params))
+            if response.status_code != 404:
+                result = self._to_result(self._raise_for_error(response, "get order"))
+                logger.info("%s found by identifier after: %s", what, reason)
+                return result
+        except Exception as exc:
+            raise BrokerOrderStateUnknownError(f"{what} outcome unknown: {reason}; lookup failed: {exc!r}") from exc
+
+        if absent_means_failed:
+            raise BrokerAPIError(f"{what} failed: {reason}; no such order at Upbit")
+        raise BrokerOrderStateUnknownError(f"{what} outcome unknown: {reason}; not found yet")
 
     async def cancel_order(self, broker_order_id: str) -> OrderResult:
         self._require_live()
